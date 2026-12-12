@@ -59,6 +59,9 @@ class ConfigWindowTests(unittest.TestCase):
                 "has_stat_display": hasattr(window, "stat_display"),
                 "icon_path": namespace["application_icon_path"](),
                 "icon_loads": not window.windowIcon().pixmap(32, 32).isNull(),
+                "rmsd_module_default": namespace["RMSD_THRESHOLD"],
+                "rmsd_profile_default": namespace["PHYSICS_PROFILE_DEFAULTS"]["RMSD_THRESHOLD"],
+                "rmsd_widget_text": window.inputs["RMSD_THRESHOLD"].text(),
             }
 
     def test_window_identifies_itself_as_the_vr_configuration(self):
@@ -144,6 +147,11 @@ class ConfigWindowTests(unittest.TestCase):
             self.report["settings_file"].endswith("viewer_settings_vr.json"),
             self.report["settings_file"],
         )
+
+    def test_default_rmsd_threshold_matches_desktop(self):
+        self.assertEqual(self.report["rmsd_module_default"], 0.0001)
+        self.assertEqual(self.report["rmsd_profile_default"], 0.0001)
+        self.assertEqual(self.report["rmsd_widget_text"], "0.0001")
 
 
 class ConsoleTests(unittest.TestCase):
@@ -232,9 +240,10 @@ class ConsoleTests(unittest.TestCase):
 class LayoutMethodTests(unittest.TestCase):
     """The Layout Method dropdown, as in the main program's Config (VR layouts are 3D).
 
-    SSN (the default) is the physics layout; UMAP and PaCMAP swap the two edge-filter fields for the manifold
-    layout's own: UMAP's neighbour count and minimum distance, or PaCMAP's neighbour count with the minimum
-    distance greyed out. The dropdown stands for two saved settings, UMAP_MODE and LAYOUT_METHOD: SSN is
+    SSN (the default) is the physics layout; UMAP and PaCMAP swap the first filter slot for the manifold
+    layout's own: UMAP's neighbour count and minimum distance side by side, or PaCMAP's neighbour count
+    (hiding UMAP's minimum distance), while Min Occupancy % stays visible and enabled in column 2 across
+    all layout methods. The dropdown stands for two saved settings, UMAP_MODE and LAYOUT_METHOD: SSN is
     UMAP_MODE off and leaves LAYOUT_METHOD as saved. The window's cache identity names the method and its
     neighbours, always in three dimensions.
     """
@@ -246,20 +255,40 @@ class LayoutMethodTests(unittest.TestCase):
 
             window = session.window
             namespace = session.namespace
-            stacks = window._input_mode_stacks
+            label_stack = window._filter_label_stack
+            control_stack = window._filter_control_stack
             keys = ("UMAP_NEIGHBORS", "UMAP_MIN_DIST", "PACMAP_NEIGHBORS")
             combo = window.cb_layout_method
 
             def choose(choice):
                 combo.setCurrentIndex(combo.findData(choice))
 
-            def page(stack):
-                widget = stack.currentWidget()
-                return widget.text() if widget.metaObject().className() == "QLabel" else "field"
-
             def state():
                 return {
-                    "pages": [page(stack) for stack in stacks],
+                    "label_page": label_stack.currentWidget().text(),
+                    "control_name": control_stack.currentWidget().objectName(),
+                    "is_pacmap_spin": control_stack.currentWidget() is window.spin_pacmap_k,
+                    "umap_visible": [
+                        window.spin_umap_k.isVisibleTo(window),
+                        window.spin_umap_md.isVisibleTo(window),
+                    ],
+                    "min_occ": [
+                        window.spin_min_occ.isVisibleTo(window),
+                        window.spin_min_occ.isEnabled(),
+                        window.labels["FILTER_MIN_OCCUPANCY"].isEnabled(),
+                    ],
+                    "ssn_filters": {
+                        "mode": window.edge_filter_mode(),
+                        "thresh_enabled": [
+                            window.spin_thresh.isEnabled(),
+                            window.labels["SIMILARITY_THRESHOLD"].isEnabled(),
+                        ],
+                        "top_enabled": [
+                            window.spin_top.isEnabled(),
+                            window.labels["TOP_EDGE_PERCENT"].isEnabled(),
+                        ],
+                        "switch_enabled": window.btn_switch_edge_filter.isEnabled(),
+                    },
                     "enabled": {
                         key: [window.inputs[key].isEnabled(), window.labels[key].isEnabled()]
                         for key in keys
@@ -281,15 +310,19 @@ class LayoutMethodTests(unittest.TestCase):
                 "default_choice": combo.currentData(),
                 "values": [combo.itemData(i) for i in range(combo.count())],
                 "texts": [combo.itemText(i) for i in range(combo.count())],
+                "stack_counts": [label_stack.count(), control_stack.count()],
+                "umap_min_dist_label": window.labels["UMAP_MIN_DIST"].text(),
                 "pacmap_range": [window.spin_pacmap_k.minimum(), window.spin_pacmap_k.maximum(),
                                  window.spin_pacmap_k.value()],
                 "label": window.labels["LAYOUT_METHOD"].text(),
                 "old_switch": [hasattr(window, "check_umap"), "UMAP_MODE" in window.labels,
-                               "UMAP_MODE" in window.inputs],
+                               "UMAP_MODE" in window.inputs, hasattr(window, "btn_clear_top_edge")],
                 "in_filter_row": combo.parentWidget().objectName(),
                 "default_saved": saved(),
                 "physics": state(),
             }
+            window.btn_switch_edge_filter.click()
+            report["physics_top_edge"] = state()
             choose("umap")
             report["umap"] = state()
             report["umap_saved"] = saved()
@@ -300,10 +333,13 @@ class LayoutMethodTests(unittest.TestCase):
             report["cache_settings"] = window._cache_setting_values()
             collected = window.collect_data()
             report["collected"] = [collected["LAYOUT_METHOD"], collected["PACMAP_NEIGHBORS"]]
-            # SSN leaves the method it last showed.
+            # SSN leaves the method it last showed and restores the last active edge-filter mode.
             choose("ssn")
+            report["ssn_after_pacmap_state"] = state()
             report["ssn_after_pacmap"] = saved()
             report["ssn_cache"] = window._cache_setting_values()
+            window.btn_switch_edge_filter.click()
+            report["ssn_after_switch_back"] = state()
             choose("umap")
             choose("ssn")
             report["ssn_after_umap"] = saved()
@@ -329,6 +365,11 @@ class LayoutMethodTests(unittest.TestCase):
             tip_facts = dict(resolve(window.tip_db[combo]).facts)
             report["tip_facts"] = [tip_facts["Default"], tip_facts["Setting"]]
             report["no_umap_mode_tip"] = "UMAP_MODE" not in window.tip_db_keys
+            report["switch_tooltip"] = window.btn_switch_edge_filter.toolTip()
+            report["top_tip_text"] = " ".join([
+                window.tip_db_keys["TOP_EDGE_PERCENT"].summary,
+                *window.tip_db_keys["TOP_EDGE_PERCENT"].details,
+            ])
             report["profile_defaults_check"] = [defaults["UMAP_MODE"], defaults["LAYOUT_METHOD"]]
             cls.report = report
 
@@ -336,32 +377,61 @@ class LayoutMethodTests(unittest.TestCase):
         report = self.report
         self.assertEqual((report["default_choice"], report["values"]), ("ssn", ["ssn", "umap", "pacmap"]))
         self.assertEqual(report["texts"], ["SSN", "UMAP", "PaCMAP"])
+        self.assertEqual(report["stack_counts"], [4, 3])
+        self.assertEqual(report["umap_min_dist_label"], "Min Distance:")
         self.assertEqual(report["pacmap_range"], [2, 50, 10])
         self.assertEqual(report["label"], "Layout Method:")
         self.assertEqual(report["profile_defaults"], [False, "umap", 10])
         self.assertEqual(report["in_filter_row"], "filterRow")
-        # The switch and the row under the filters are gone.
-        self.assertEqual(report["old_switch"], [False, False, False])
+        # The old UMAP switch and Clear button are gone.
+        self.assertEqual(report["old_switch"], [False, False, False, False])
 
     def test_each_choice_shows_and_enables_its_own_fields(self):
         report = self.report
-        self.assertEqual(report["physics"]["pages"][0], "Similarity Threshold:")
-        self.assertEqual(report["umap"]["pages"][0], "UMAP Nearest Neighbors:")
-        self.assertEqual(report["pacmap"]["pages"][0], "PaCMAP Nearest Neighbors:")
-        self.assertEqual(report["pacmap"]["pages"][2], "UMAP Min Distance:")
+        self.assertEqual(report["physics"]["label_page"], "Similarity Threshold:")
+        self.assertEqual(report["physics"]["control_name"], "edgeFilterControl")
+        self.assertEqual(report["physics_top_edge"]["label_page"], "Top Edge %:")
+        self.assertEqual(report["physics_top_edge"]["control_name"], "edgeFilterControl")
+        self.assertEqual(report["umap"]["label_page"], "UMAP Nearest Neighbors:")
+        self.assertEqual(report["umap"]["control_name"], "umapFilterControl")
+        self.assertEqual(report["umap"]["umap_visible"], [True, True])
+        self.assertEqual(report["pacmap"]["label_page"], "PaCMAP Nearest Neighbors:")
+        self.assertTrue(report["pacmap"]["is_pacmap_spin"])
+        self.assertEqual(report["pacmap"]["umap_visible"], [False, False])
+        # Returning to SSN restores Top Edge % mode, and switching returns to Similarity Threshold.
+        self.assertEqual(report["ssn_after_pacmap_state"]["label_page"], "Top Edge %:")
+        self.assertEqual(report["ssn_after_switch_back"]["label_page"], "Similarity Threshold:")
+
         pair = lambda value: [value, value]          # noqa: E731
         self.assertEqual(report["physics"]["enabled"], {key: pair(False) for key in report["physics"]["enabled"]})
+        self.assertEqual(report["physics"]["ssn_filters"], {
+            "mode": "similarity_threshold",
+            "thresh_enabled": pair(True),
+            "top_enabled": pair(False),
+            "switch_enabled": True,
+        })
+        self.assertEqual(report["physics_top_edge"]["ssn_filters"], {
+            "mode": "top_edge_percent",
+            "thresh_enabled": pair(False),
+            "top_enabled": pair(True),
+            "switch_enabled": True,
+        })
         self.assertEqual(report["umap"]["enabled"], {"UMAP_NEIGHBORS": pair(True), "UMAP_MIN_DIST": pair(True),
                                                       "PACMAP_NEIGHBORS": pair(False)})
+        self.assertEqual(report["umap"]["ssn_filters"]["switch_enabled"], False)
+        self.assertEqual(report["umap"]["ssn_filters"]["thresh_enabled"], pair(False))
+        self.assertEqual(report["umap"]["ssn_filters"]["top_enabled"], pair(False))
         self.assertEqual(report["pacmap"]["enabled"], {"UMAP_NEIGHBORS": pair(False), "UMAP_MIN_DIST": pair(False),
                                                         "PACMAP_NEIGHBORS": pair(True)})
+        self.assertEqual(report["pacmap"]["ssn_filters"]["switch_enabled"], False)
         self.assertTrue(report["physics"]["tab_visible"])
         self.assertFalse(report["umap"]["tab_visible"])
         self.assertFalse(report["pacmap"]["tab_visible"])
         self.assertEqual([report[name]["uses_manifold"] for name in ("physics", "umap", "pacmap")],
                          [False, True, True])
-        # The dropdown is never greyed: it is how a layout is chosen.
-        for name in ("physics", "umap", "pacmap"):
+        # Min Occupancy % and the Layout Method dropdown stay visible and enabled in every mode.
+        for name in ("physics", "physics_top_edge", "umap", "pacmap"):
+            self.assertEqual(report[name]["min_occ"], [True, True, True], name)
             self.assertEqual(report[name]["dropdown_enabled"], [True, True], name)
 
     def test_each_choice_is_saved_as_the_two_settings(self):
@@ -396,6 +466,9 @@ class LayoutMethodTests(unittest.TestCase):
         self.assertTrue(self.report["no_umap_mode_tip"])
         # The field it describes starts as SSN and holds both settings.
         self.assertEqual(self.report["tip_facts"], ["SSN", "UMAP_MODE, LAYOUT_METHOD"])
+        self.assertNotIn("Plot Manifold Instead", self.report["switch_tooltip"])
+        self.assertIn("Layout Method is SSN", self.report["switch_tooltip"])
+        self.assertNotIn("overrides threshold", self.report["top_tip_text"])
 
 
 class LayoutMethodColumnTests(unittest.TestCase):
@@ -727,6 +800,8 @@ class AlignmentOffsetTests(unittest.TestCase):
                 if stacked:
                     self.assertEqual(len(set(row["rights"])), 1, row["rights"])
                 else:
+                    # Alignment Reference ID spans columns 1 and 2, ending flush with Min Occupancy %.
+                    self.assertEqual(row["rights"][1], row["rights"][2], row["rights"])
                     # As wide as the Layout Method dropdown under it, whose minimum (room for PaCMAP)
                     # is wider than its own: room for a sign and a few digits.
                     self.assertEqual(row["offset_width"], row["dropdown_width"])
@@ -944,6 +1019,212 @@ class ProjectRootFolderTests(unittest.TestCase):
         self.assertFalse(report["player_in_opt_vr_is_foreign"])
         self.assertTrue(report["player_at_root_is_foreign"])
         self.assertTrue(report["launch_root"])
+
+
+class EdgeFilterAndFilterRowParityTests(unittest.TestCase):
+    """Unified SSN edge-filter slot, Min Occupancy % column 2, and filter-row vertical alignment."""
+
+    def test_edge_filter_switch_button_toggles_preserves_values_and_keeps_fixed_width(self):
+        with vr_config_session() as session:
+            from PySide6.QtCore import QPoint
+
+            window = session.window
+            app = session.app
+            window.show()
+            window.tabs.setCurrentIndex(0)
+            resize_config_panel(window, app, 1400)
+            combo = window.cb_layout_method
+            combo.setCurrentIndex(combo.findData("ssn"))
+            flush_events(app)
+
+            self.assertFalse(hasattr(window, "btn_clear_top_edge"))
+            switch = window.btn_switch_edge_filter
+            self.assertEqual(switch.objectName(), "switchEdgeFilterButton")
+            self.assertEqual(switch.property("role"), "compact")
+            self.assertEqual(switch.styleSheet(), "")
+
+            self.assertEqual(window.edge_filter_mode(), "similarity_threshold")
+            self.assertEqual(switch.text(), "Use Top %")
+            self.assertTrue(window.spin_thresh.isVisible())
+            self.assertTrue(window.spin_thresh.isEnabled())
+            self.assertFalse(window.spin_top.isVisible())
+            self.assertFalse(window.spin_top.isEnabled())
+            window.spin_thresh.setOptionalValue(0.75)
+            flush_events(app)
+
+            page = window.tabs.currentWidget().widget()
+            switch_width_thresh = switch.width()
+            spin_x_thresh = window.spin_thresh.mapTo(page, QPoint()).x()
+            spin_w_thresh = window.spin_thresh.width()
+            thresh_right = window.spin_thresh.mapTo(page, QPoint(window.spin_thresh.width(), 0)).x()
+            switch_x = switch.mapTo(page, QPoint()).x()
+            occ_lbl_x = window.labels["FILTER_MIN_OCCUPANCY"].mapTo(page, QPoint()).x()
+            self.assertGreaterEqual(switch_x, thresh_right)
+            self.assertLess(switch_x + switch.width(), occ_lbl_x)
+
+            # Switch to Top Edge %: fixed button width and spinbox geometry do not jitter.
+            switch.click()
+            flush_events(app)
+            self.assertEqual(window.edge_filter_mode(), "top_edge_percent")
+            self.assertEqual(switch.text(), "Use Score")
+            self.assertEqual(switch.width(), switch_width_thresh)
+            self.assertEqual(window.spin_top.mapTo(page, QPoint()).x(), spin_x_thresh)
+            self.assertEqual(window.spin_top.width(), spin_w_thresh)
+            self.assertTrue(window.spin_top.isVisible())
+            self.assertTrue(window.spin_top.isEnabled())
+            self.assertFalse(window.spin_thresh.isVisible())
+            self.assertFalse(window.spin_thresh.isEnabled())
+
+            for value in (5.0, 0.0):
+                window.spin_top.setOptionalValue(value)
+                flush_events(app)
+                self.assertEqual(window._effective_edge_filter_values(), (None, value))
+                self.assertEqual(window.collect_data()["TOP_EDGE_PERCENT"], str(value))
+                self.assertEqual(window.collect_data()["SIMILARITY_THRESHOLD"], "None")
+                self.assertEqual(window._widget_profile_value("TOP_EDGE_PERCENT"), str(value))
+                self.assertEqual(window._widget_profile_value("SIMILARITY_THRESHOLD"), "None")
+                cache_values = window._cache_setting_values()
+                self.assertEqual(cache_values["top_edge_percent"], value)
+                self.assertIsNone(cache_values["similarity_threshold"])
+                self.assertEqual(cache_values["layout_dimensions"], 3)
+
+            # Switch back to Similarity Threshold: 0.75 is preserved in memory, Top Edge % suppressed.
+            switch.click()
+            flush_events(app)
+            self.assertEqual(window.edge_filter_mode(), "similarity_threshold")
+            self.assertEqual(switch.text(), "Use Top %")
+            self.assertEqual(window.spin_thresh.optionalValue(), 0.75)
+            self.assertEqual(window.spin_top.optionalValue(), 0.0)
+            self.assertEqual(window._effective_edge_filter_values(), (0.75, None))
+            self.assertEqual(window.collect_data()["SIMILARITY_THRESHOLD"], "0.75")
+            self.assertEqual(window.collect_data()["TOP_EDGE_PERCENT"], "None")
+            self.assertEqual(window._widget_profile_value("SIMILARITY_THRESHOLD"), "0.75")
+            self.assertEqual(window._widget_profile_value("TOP_EDGE_PERCENT"), "None")
+            cache_values = window._cache_setting_values()
+            self.assertEqual(cache_values["similarity_threshold"], 0.75)
+            self.assertIsNone(cache_values["top_edge_percent"])
+            self.assertEqual(cache_values["layout_dimensions"], 3)
+
+            # Switching to UMAP/PaCMAP disables and hides SSN filter controls; Min Occupancy % stays active.
+            switch.click()
+            self.assertEqual(window.edge_filter_mode(), "top_edge_percent")
+            for manifold in ("umap", "pacmap"):
+                combo.setCurrentIndex(combo.findData(manifold))
+                flush_events(app)
+                self.assertFalse(switch.isEnabled())
+                self.assertFalse(switch.isVisible())
+                self.assertFalse(window.spin_thresh.isEnabled())
+                self.assertFalse(window.spin_top.isEnabled())
+                self.assertTrue(window.spin_min_occ.isEnabled())
+                self.assertTrue(window.spin_min_occ.isVisible())
+                self.assertTrue(window.labels["FILTER_MIN_OCCUPANCY"].isVisible())
+            combo.setCurrentIndex(combo.findData("ssn"))
+            flush_events(app)
+            self.assertEqual(window.edge_filter_mode(), "top_edge_percent")
+            self.assertTrue(switch.isEnabled())
+            self.assertTrue(switch.isVisible())
+            self.assertTrue(window.spin_top.isEnabled())
+            self.assertFalse(window.spin_thresh.isEnabled())
+
+    def test_filter_row_vertical_and_column_alignment_across_layout_modes(self):
+        with vr_config_session() as session:
+            from PySide6.QtCore import QPoint
+
+            window = session.window
+            app = session.app
+            window.show()
+            window.tabs.setCurrentIndex(0)
+            page = window.tabs.currentWidget().widget()
+            combo = window.cb_layout_method
+
+            # Exact vertical alignment (top_y and height) across SSN (both filter modes), UMAP, and PaCMAP.
+            resize_config_panel(window, app, 1150)
+            reference_y = None
+            reference_h = None
+            vertical_cases = (
+                ("ssn", "similarity_threshold",
+                 (window.spin_thresh, window.btn_switch_edge_filter, window.spin_min_occ, window.cb_layout_method)),
+                ("ssn", "top_edge_percent",
+                 (window.spin_top, window.btn_switch_edge_filter, window.spin_min_occ, window.cb_layout_method)),
+                ("umap", None,
+                 (window.spin_umap_k, window.spin_umap_md, window.spin_min_occ, window.cb_layout_method)),
+                ("pacmap", None,
+                 (window.spin_pacmap_k, window.spin_min_occ, window.cb_layout_method)),
+            )
+            for mode, filter_mode, widgets in vertical_cases:
+                combo.setCurrentIndex(combo.findData(mode))
+                if filter_mode is not None:
+                    window._set_edge_filter_mode(filter_mode)
+                flush_events(app)
+                with self.subTest(vertical_mode=mode, filter_mode=filter_mode):
+                    for widget in widgets:
+                        self.assertTrue(widget.isVisible())
+                        top_y = widget.mapTo(window, QPoint(0, 0)).y()
+                        if reference_y is None:
+                            reference_y = top_y
+                            reference_h = widget.height()
+                        self.assertEqual(top_y, reference_y)
+                        self.assertEqual(widget.height(), reference_h)
+
+            # Column alignment across rows, modes, and widths.
+            states = (
+                ("ssn", "similarity_threshold", "SIMILARITY_THRESHOLD"),
+                ("ssn", "top_edge_percent", "TOP_EDGE_PERCENT"),
+                ("umap", None, "UMAP_NEIGHBORS"),
+                ("pacmap", None, "PACMAP_NEIGHBORS"),
+            )
+            for width in (1400, 1000, 600, 1400):
+                resize_config_panel(window, app, width)
+                for layout_choice, filter_mode, first in states:
+                    combo.setCurrentIndex(combo.findData(layout_choice))
+                    if filter_mode is not None:
+                        window._set_edge_filter_mode(filter_mode)
+                    flush_events(app)
+                    with self.subTest(width=width, layout=layout_choice, filter_mode=filter_mode):
+                        for keys in (("ALIGNMENT_SCORE", "ALIGNMENT_REFERENCE", first),
+                                     ("NORM_MODE", "FILTER_MIN_OCCUPANCY")):
+                            for widgets in (window.labels, window.inputs):
+                                starts = [widgets[key].mapTo(page, QPoint()).x() for key in keys]
+                                self.assertEqual(len(set(starts)), 1, (width, layout_choice, keys, starts))
+                        for widgets in (window.labels, window.inputs):
+                            starts = [widgets[key].mapTo(page, QPoint()).x()
+                                      for key in ("ALIGNMENT_OFFSET", "LAYOUT_METHOD")]
+                            self.assertEqual(starts[0], starts[1])
+                        if not window.line_ref.parentWidget().property("stacked"):
+                            ref_right = window.line_ref.mapTo(page, QPoint(window.line_ref.width(), 0)).x()
+                            occ_right = window.spin_min_occ.mapTo(page, QPoint(window.spin_min_occ.width(), 0)).x()
+                            self.assertEqual(ref_right, occ_right)
+                        if layout_choice == "umap":
+                            k_right = window.spin_umap_k.mapTo(page, QPoint(window.spin_umap_k.width(), 0)).x()
+                            md_lbl = window.labels["UMAP_MIN_DIST"]
+                            md_lbl_x = md_lbl.mapTo(page, QPoint()).x()
+                            md_x = window.spin_umap_md.mapTo(page, QPoint()).x()
+                            self.assertLess(k_right, md_lbl_x)
+                            self.assertLess(md_lbl_x + md_lbl.width(), md_x)
+
+    def test_chinese_edge_filter_switch_and_min_distance_labels(self):
+        with vr_config_session() as session:
+            from desktop.Desktop_App import clipped_button_text
+
+            window = session.window
+            app = session.app
+            window.show()
+            flush_events(app)
+            zh = window.switch_language("zh_CN")
+            flush_events(app)
+            self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in zh.labels["UMAP_MIN_DIST"].text()))
+            switch = zh.btn_switch_edge_filter
+            width_before = switch.width()
+            first_text = switch.text()
+            self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in first_text))
+            self.assertEqual(clipped_button_text(switch), 0)
+            switch.click()
+            flush_events(app)
+            second_text = switch.text()
+            self.assertNotEqual(second_text, first_text)
+            self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in second_text))
+            self.assertEqual(switch.width(), width_before)
+            self.assertEqual(clipped_button_text(switch), 0)
 
 
 if __name__ == "__main__":

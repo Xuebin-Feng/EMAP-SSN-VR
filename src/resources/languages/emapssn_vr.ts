@@ -74,10 +74,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Maintains consistent network connectivity and density without manually tuning raw score cutoffs (overrides threshold).</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>Shape of the volume that disconnected components are packed into around the largest one: a cube for Square, a ball for Circle.</source>
         <translation type="unfinished"></translation>
     </message>
@@ -87,18 +83,6 @@
     </message>
     <message>
         <source>How the 3D coordinates are computed: SSN simulates physics, while UMAP and PaCMAP compute them directly from each node&apos;s strongest edges.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>UMAP Min Distance:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Clear</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Unset Top Edge % to use Similarity Threshold when Layout Method is SSN.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

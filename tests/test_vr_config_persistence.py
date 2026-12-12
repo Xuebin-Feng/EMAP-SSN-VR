@@ -491,6 +491,10 @@ class VRSettingsSourceTests(unittest.TestCase):
 
         self.assertEqual(Settings_VR.VR_DEFAULTS["LAYOUT_DIMENSIONS"], 3)
 
+    def test_rmsd_threshold_defaults_to_0_0001(self):
+        values = self._settings_from({})
+        self.assertEqual(values["RMSD_THRESHOLD"], 0.0001)
+
 
 class ClientEndpointTests(unittest.TestCase):
     """The GUI describes the selected client; Host and Port stay the user's.
@@ -849,6 +853,181 @@ class ModuleSettingsLoadTests(unittest.TestCase):
         fasta, _, _, sequences, name = self._load({"NODE_FASTA_FILE": "Set_A.fasta"})
         self.assertEqual(sequences, fasta)
         self.assertEqual(name, "Set_A")
+
+
+class EdgeFilterPersistenceTests(unittest.TestCase):
+    """Legacy config loading, profile save/load, carry-over, layout export, and save_and_run for SSN edge filters."""
+
+    def test_legacy_load_profiles_carry_over_export_and_save_and_run(self):
+        with vr_config_session() as session:
+            window = session.window
+            namespace = session.namespace
+            app = session.app
+            gui_class = namespace["ConfigGUI"]
+
+            opened_windows = []
+
+            def open_saved(saved):
+                custom = {**window._custom_settings, **saved}
+                with mock.patch.object(gui_class, "_read_custom_settings", return_value=custom):
+                    win = gui_class()
+                opened_windows.append(win)
+                win._cache_recheck_timer.stop()
+                win._cache_hash_request_id += 1
+                for worker in win._cache_hash_workers.values():
+                    worker.requestInterruption()
+                    worker.wait()
+                win._cache_hash_workers.clear()
+                return win
+
+            try:
+                # Startup / backward-compatibility loading rules.
+                cases = (
+                    ({}, "similarity_threshold", None, None),
+                    ({"SIMILARITY_THRESHOLD": "0.45", "TOP_EDGE_PERCENT": "None"}, "similarity_threshold", 0.45, None),
+                    ({"SIMILARITY_THRESHOLD": "None", "TOP_EDGE_PERCENT": "5.0"}, "top_edge_percent", None, 5.0),
+                    ({"SIMILARITY_THRESHOLD": "None", "TOP_EDGE_PERCENT": "0.0"}, "top_edge_percent", None, 0.0),
+                    ({"SIMILARITY_THRESHOLD": "0.45", "TOP_EDGE_PERCENT": "5.0"}, "top_edge_percent", 0.45, 5.0),
+                )
+                for saved, expected_mode, expected_thresh, expected_top in cases:
+                    with self.subTest(saved=saved):
+                        win = open_saved(saved)
+                        self.assertEqual(win.edge_filter_mode(), expected_mode)
+                        self.assertEqual(win.spin_thresh.optionalValue(), expected_thresh)
+                        self.assertEqual(win.spin_top.optionalValue(), expected_top)
+                        if expected_mode == "top_edge_percent":
+                            self.assertEqual(win._effective_edge_filter_values(), (None, expected_top))
+                        else:
+                            self.assertEqual(win._effective_edge_filter_values(), (expected_thresh, None))
+
+                # Saving and reloading named profiles saves only the active filter and restores mode.
+                win = open_saved({"SIMILARITY_THRESHOLD": "0.6", "TOP_EDGE_PERCENT": "3.5"})
+                self.assertEqual(win.edge_filter_mode(), "top_edge_percent")
+                globals_dict = win.save_settings.__globals__
+                with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+                    root = Path(temp_dir, "profiles")
+                    settings_path = Path(temp_dir, "viewer_settings_vr.json")
+                    with mock.patch.dict(globals_dict, {"DEFAULT_SETTINGS_FILE": str(settings_path)}):
+                        win._custom_settings = {**win._custom_settings, "SAVED_CONFIG_DIR": str(root)}
+                        win.inputs["SAVED_CONFIG_DIR"].setText(str(root))
+                        win._saved_config_directory_committed()
+                        win.spin_thresh.setOptionalValue(0.6)
+                        win.spin_top.setOptionalValue(3.5)
+                        win._set_edge_filter_mode("top_edge_percent")
+
+                        selector = win.profile_selectors["inputs_outputs"]
+                        name_input = win.profile_name_inputs["inputs_outputs"]
+                        selector.setCurrentText("(new)")
+                        name_input.setText("top_profile")
+                        self.assertTrue(win.save_settings())
+                        top_saved = json.loads((root / "inputs_outputs" / "top_profile.json").read_text(encoding="utf-8"))
+                        self.assertEqual(top_saved["TOP_EDGE_PERCENT"], "3.5")
+                        self.assertEqual(top_saved["SIMILARITY_THRESHOLD"], "None")
+
+                        # Switch mode to similarity_threshold (0.6 still in memory) and save a second profile.
+                        win.btn_switch_edge_filter.click()
+                        self.assertEqual(win.edge_filter_mode(), "similarity_threshold")
+                        self.assertEqual(win.spin_thresh.optionalValue(), 0.6)
+                        selector.setCurrentText("(new)")
+                        name_input.setText("score_profile")
+                        self.assertTrue(win.save_settings())
+                        score_saved = json.loads((root / "inputs_outputs" / "score_profile.json").read_text(encoding="utf-8"))
+                        self.assertEqual(score_saved["SIMILARITY_THRESHOLD"], "0.6")
+                        self.assertEqual(score_saved["TOP_EDGE_PERCENT"], "None")
+
+                        # Reloading each named profile switches mode cleanly.
+                        selector.setCurrentText("top_profile")
+                        app.processEvents()
+                        self.assertEqual(win.edge_filter_mode(), "top_edge_percent")
+                        self.assertEqual(win.spin_top.optionalValue(), 3.5)
+                        self.assertIsNone(win.spin_thresh.optionalValue())
+
+                        selector.setCurrentText("score_profile")
+                        app.processEvents()
+                        self.assertEqual(win.edge_filter_mode(), "similarity_threshold")
+                        self.assertEqual(win.spin_thresh.optionalValue(), 0.6)
+                        self.assertIsNone(win.spin_top.optionalValue())
+
+                # Carry-over (language/theme redraw) preserves active mode AND remembered inactive value.
+                win.spin_thresh.setOptionalValue(0.55)
+                win.spin_top.setOptionalValue(4.25)
+                win._set_edge_filter_mode("similarity_threshold")
+                carried = win.language_carry_over()
+                self.assertEqual(carried["edge_filter_mode"], "similarity_threshold")
+                restored = open_saved({})
+                restored._restore_carried(carried)
+                self.assertEqual(restored.edge_filter_mode(), "similarity_threshold")
+                self.assertEqual(restored.spin_thresh.optionalValue(), 0.55)
+                self.assertEqual(restored.spin_top.optionalValue(), 4.25)
+                self.assertEqual(restored._effective_edge_filter_values(), (0.55, None))
+
+                # Layout export & save_and_run emit only the active filter in SSN and None/None in manifold mode.
+                restored.inputs["NODE_FASTA_FILE"].clear()
+                restored.inputs["NODE_FASTA_FILE"].addItem("set.fasta")
+                restored.inputs["INPUT_HDF5"].clear()
+                restored.inputs["INPUT_HDF5"].addItem("net.h5")
+
+                def choose_layout(target, choice):
+                    target.cb_layout_method.setCurrentIndex(target.cb_layout_method.findData(choice))
+
+                def make_cache_ready(target):
+                    saved_dir = os.path.abspath(target._resolved_directory_input("SAVED_LAYOUT_DIR"))
+                    target._cache_launch_allowed = True
+                    target.current_cache_folder = str(Path(saved_dir) / "folder")
+                    target.cb_cache_file.clear()
+                    target.cb_cache_file.addItem("(New Layout Cache)", None)
+                    target.line_new_cache.setText("version_00")
+
+                choose_layout(restored, "ssn")
+                restored._set_edge_filter_mode("similarity_threshold")
+                make_cache_ready(restored)
+                export_thresh = restored._collect_layout_generation_settings()
+                self.assertEqual((export_thresh.SIMILARITY_THRESHOLD, export_thresh.TOP_EDGE_PERCENT), (0.55, None))
+                self.assertEqual(export_thresh.LAYOUT_DIMENSIONS, 3)
+
+                restored._set_edge_filter_mode("top_edge_percent")
+                make_cache_ready(restored)
+                export_top = restored._collect_layout_generation_settings()
+                self.assertEqual((export_top.SIMILARITY_THRESHOLD, export_top.TOP_EDGE_PERCENT), (None, 4.25))
+                self.assertEqual(export_top.LAYOUT_DIMENSIONS, 3)
+
+                captured = []
+                with mock.patch.object(restored, "save_settings", return_value=True), mock.patch.object(
+                    namespace["QMessageBox"], "critical"
+                ) as critical, mock.patch.dict(
+                    restored.save_and_run.__globals__,
+                    {
+                        "_create_viewer_settings_snapshot": lambda payload: (captured.append(dict(payload)), "snap.json")[1],
+                        "_create_layout_settings_snapshot": lambda doc: "layout.json",
+                        "_handoff_to_layout_generator": lambda *a, **k: None,
+                    },
+                ), mock.patch.object(
+                    restored.save_and_run.__globals__["Hardware_Utils"], "resolve_device_selection", return_value="cpu"
+                ):
+                    choose_layout(restored, "ssn")
+                    restored._set_edge_filter_mode("similarity_threshold")
+                    make_cache_ready(restored)
+                    restored.save_and_run()
+                    critical.assert_not_called()
+                    self.assertEqual((captured[-1]["SIMILARITY_THRESHOLD"], captured[-1]["TOP_EDGE_PERCENT"]), (0.55, None))
+
+                    restored._set_edge_filter_mode("top_edge_percent")
+                    make_cache_ready(restored)
+                    restored.save_and_run()
+                    critical.assert_not_called()
+                    self.assertEqual((captured[-1]["SIMILARITY_THRESHOLD"], captured[-1]["TOP_EDGE_PERCENT"]), (None, 4.25))
+
+                    choose_layout(restored, "umap")
+                    make_cache_ready(restored)
+                    restored.save_and_run()
+                    critical.assert_not_called()
+                    self.assertEqual((captured[-1]["SIMILARITY_THRESHOLD"], captured[-1]["TOP_EDGE_PERCENT"]), (None, None))
+            finally:
+                for win in opened_windows:
+                    win._cache_recheck_timer.stop()
+                    win.close()
+                    win.deleteLater()
+                app.processEvents()
 
 
 if __name__ == "__main__":

@@ -85,8 +85,10 @@ class TipPanelStatusLockTests(unittest.TestCase):
             reference = window.labels["ALIGNMENT_REFERENCE"]
             offset = window.labels["ALIGNMENT_OFFSET"]
             steps = {"tips": {key: tip_texts(key) for key in ("ALIGNMENT_REFERENCE", "ALIGNMENT_OFFSET")}}
-            # The Clear button has a tooltip of its own, so Qt would pop it up.
-            steps["popup before a check"] = hover(window.btn_clear_top_edge)
+            # The edge-filter switch button has a tooltip of its own, so Qt would pop it up.
+            steps["popup before a check"] = hover(window.btn_switch_edge_filter)
+            steps["switch tip before check"] = panel()
+            steps["switch native tip"] = window.btn_switch_edge_filter.toolTip()
             hover(reference)
             steps["hover before a check"] = panel()
 
@@ -111,7 +113,7 @@ class TipPanelStatusLockTests(unittest.TestCase):
                 steps["check is a table"] = "<table" in window.tip_panel.text()
                 corner = window.tip_panel._corner_icon()
                 steps["corner after a check"] = corner.icon_name
-                steps["popup after a check"] = hover(window.btn_clear_top_edge)
+                steps["popup after a check"] = hover(window.btn_switch_edge_filter)
                 hover(offset)
                 press(reference, Qt.MouseButton.RightButton)
                 focus(window.line_ref, Qt.FocusReason.ActiveWindowFocusReason)
@@ -188,6 +190,8 @@ class TipPanelStatusLockTests(unittest.TestCase):
     def test_tips_never_open_qt_tooltip_popups(self):
         self.assertFalse(self.report["popup before a check"])
         self.assertFalse(self.report["popup after a check"])
+        self.assertTrue(self.report["switch native tip"])
+        self.assertEqual(self.report["switch tip before check"], self.report["switch native tip"])
 
 
 class TipPanelFixedHeightTests(unittest.TestCase):
