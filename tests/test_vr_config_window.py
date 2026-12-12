@@ -524,7 +524,7 @@ class EmbeddingRootTests(unittest.TestCase):
             row = lambda widget: layout.getWidgetPosition(widget)[0]  # noqa: E731
             keys = ["INPUT_FILE_DIR", "CACHE_FILE_DIR", "ANALYSIS_RESULT_DIR", "EMBED_DIR",
                     "FASTA_DIR", "MSA_DIR", "HDF5_DIR", "METADATA_DIR", "HEADER_LIST_DIR",
-                    "SAVED_LAYOUT_DIR", "SETTING_EXPORT_DIR"]
+                    "SAVED_LAYOUT_DIR", "SETTING_EXPORT_DIR", "DATABASE_METADATA_DIR"]
             rows = {key: row(window.labels[key]) for key in keys}
             separator_row = row(window.directory_base_separator.parentWidget())
             initial = window.inputs["EMBED_DIR"].text()
@@ -564,7 +564,8 @@ class EmbeddingRootTests(unittest.TestCase):
                          list(range(rows[roots[0]], rows[roots[0]] + 4)))
         self.assertEqual(self.report["separator_row"], rows["EMBED_DIR"] + 1)
         for key in ("FASTA_DIR", "MSA_DIR", "HDF5_DIR", "METADATA_DIR",
-                    "HEADER_LIST_DIR", "SAVED_LAYOUT_DIR", "SETTING_EXPORT_DIR"):
+                    "HEADER_LIST_DIR", "SAVED_LAYOUT_DIR", "SETTING_EXPORT_DIR",
+                    "DATABASE_METADATA_DIR"):
             self.assertGreater(rows[key], self.report["separator_row"], key)
         self.assertTrue(self.report["open_button"])
 
@@ -585,6 +586,33 @@ class EmbeddingRootTests(unittest.TestCase):
 
     def test_old_settings_holding_the_default_folder_still_show_it(self):
         self.assertEqual(self.report["initial"], "Embeddings")
+
+    def test_database_metadata_directory_follows_cache_root_and_resets_to_default(self):
+        with vr_config_session() as session:
+            from desktop.Tip_Panel import tip_plain
+
+            window = session.window
+            app = session.app
+            self.assertIn("DATABASE_METADATA_DIR", window.directory_open_buttons)
+            self.assertEqual(window.labels["DATABASE_METADATA_DIR"].text(), "Database Metadata Directory:")
+            for widget in (window.inputs["DATABASE_METADATA_DIR"], window.labels["DATABASE_METADATA_DIR"]):
+                self.assertIn("$cache_file$", tip_plain(window.tip_db[widget]))
+
+            default_value = os.path.join("$cache_file$", "Database_Metadata")
+            self.assertEqual(window.inputs["DATABASE_METADATA_DIR"].text(), default_value)
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+                window.inputs["CACHE_FILE_DIR"].setText(temp_dir)
+                resolved = os.path.normcase(
+                    os.path.normpath(window._resolved_directory_input("DATABASE_METADATA_DIR"))
+                )
+                self.assertEqual(
+                    resolved,
+                    os.path.normcase(os.path.normpath(os.path.join(temp_dir, "Database_Metadata"))),
+                )
+                window.inputs["DATABASE_METADATA_DIR"].setText(os.path.join(temp_dir, "custom_db"))
+                window.profile_selectors["directories"].setCurrentText("(default)")
+                flush_events(app)
+                self.assertEqual(window.inputs["DATABASE_METADATA_DIR"].text(), default_value)
 
 
 class AutoStepSizeTests(unittest.TestCase):

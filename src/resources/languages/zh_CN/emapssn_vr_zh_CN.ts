@@ -4,7 +4,7 @@
 <context>
     <name>Config</name>
     <message>
-        <location filename="../../../EMAPSSN_Config_VR.py" line="+76"/>
+        <location filename="../../../EMAPSSN_Config_VR.py" line="+77"/>
         <source>EMAP-SSN VR Configuration</source>
         <extracomment>This window configures the VR front end, so it names itself accordingly rather than borrowing the desktop program&apos;s display names.</extracomment>
         <translation type="unfinished">EMAP-SSN VR 配置</translation>
@@ -91,7 +91,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
 作为布局缓存，重新打开网络时无需重新计算布局。</translation>
     </message>
     <message>
-        <location line="+2413"/>
+        <location line="+2438"/>
         <source>Folder containing the VR client (`EMAP-SSN-VR.exe`). Relative paths start in opt_vr.</source>
         <extracomment>Layout dimensionality is fixed: the VR viewer has no 2D mode, exactly as the desktop viewer has no 3D one. Settings that belong to the Python/VR client bridge. The desktop program has no equivalent, so they are declared here rather than in the shared schema. Settings the desktop viewer draws but the VR client does not. Keeping a control for them would invite tuning something with no effect: nothing in the VR runtime reads any of these, and no shared command does either. The bridge settings sit on the Visual Effects tab, so they share its profile group rather than forming one of their own.</extracomment>
         <translation type="unfinished">存放 VR 客户端（`EMAP-SSN-VR.exe`）的文件夹。相对路径从 opt_vr 开始。</translation>
@@ -173,7 +173,12 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="unfinished">查看器及其命令控制台会继续运行，便于调试。</translation>
     </message>
     <message>
-        <location line="+256"/>
+        <location line="+125"/>
+        <source>Maintains consistent network connectivity and density without manually tuning raw score cutoffs (overrides threshold).</source>
+        <translation type="unfinished">无需手动调整原始得分阈值即可保持一致的网络连通性和密度（优先于阈值）。</translation>
+    </message>
+    <message>
+        <location line="+131"/>
         <source>Shape of the volume that disconnected components are packed into around the largest one: a cube for Square, a ball for Circle.</source>
         <translation type="unfinished">围绕最大分量排布其他互不相连的分量时所用空间的形状：“正方形”为立方体，“圆形”为球体。</translation>
     </message>
@@ -188,6 +193,21 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="unfinished">三维坐标的计算方式：SSN 模拟物理过程，而 UMAP 和 PaCMAP 直接根据每个节点最强的边计算坐标。</translation>
     </message>
     <message>
+        <location line="+865"/>
+        <source>UMAP Min Distance:</source>
+        <translation type="unfinished">UMAP 最小距离：</translation>
+    </message>
+    <message>
+        <location line="+93"/>
+        <source>Clear</source>
+        <translation type="unfinished">清除</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Unset Top Edge % to use Similarity Threshold when Layout Method is SSN.</source>
+        <translation type="unfinished">布局方法为 SSN 时，清空“保留高分边 %”即可使用“相似性阈值”。</translation>
+    </message>
+    <message>
         <source>Uses a manifold method (UMAP or PaCMAP, chosen by Layout Method) to compute the 3D coordinates directly from each node&apos;s strongest edges, instead of simulating physics.</source>
         <translation type="obsolete">使用流形方法（UMAP 或 PaCMAP，由“布局方法”选择），直接根据每个节点最强的边计算三维坐标，而不是模拟物理过程。</translation>
     </message>
@@ -196,7 +216,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="obsolete">使用 UMAP 流形学习直接根据序列距离计算三维坐标。</translation>
     </message>
     <message>
-        <location line="+1963"/>
+        <location line="+1004"/>
         <source>Quit with VR Client:</source>
         <translation type="unfinished">随 VR 客户端退出：</translation>
     </message>
@@ -244,9 +264,9 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
 <context>
     <name>Message</name>
     <message>
-        <location line="-4757"/>
+        <location line="-4775"/>
         <source>No VR client is installed in this folder (vr_client.json is missing or unreadable). Save &amp; Run downloads the pinned release into player/, as install_vr.bat does; or choose the folder that holds EMAP-SSN-VR.exe.</source>
-        <extracomment>VR Config&apos;s own texts are in opt_vr&apos;s catalog, emapssn_vr; the texts it shares with the desktop Config come from the main catalog. The window and taskbar icon is opt_vr&apos;s own logo, the parent&apos;s Config logo with a VR headset. The parent&apos;s Config logo stands in if it is missing. The VR client connection tooltip. The viewer passes VR Client Host and Port to the client it launches, so the two ends always agree; the endpoint recorded in the build is only where a client started by hand dials. The notes are Messages: str() is English, and the window shows display_text().</extracomment>
+        <extracomment>The taskbar identity of this window and its process, which is not the ID of any shortcut, as the main program&apos;s (desktop.Desktop_App.APP_USER_MODEL_IDS says why), and not Config&apos;s, so the two windows group apart. The launcher sets the same ID for its process (Desktop_Launcher_VR.VR_CONFIG_APP_USER_MODEL_ID); tests keep them in step. What EMAP-SSN.exe is asked for to start this window, and the batch file it falls back to (which takes no word). VR Config&apos;s own texts are in opt_vr&apos;s catalog, emapssn_vr; the texts it shares with the desktop Config come from the main catalog. The window and taskbar icon is opt_vr&apos;s own logo, the parent&apos;s Config logo with a VR headset. The parent&apos;s Config logo stands in if it is missing. The VR client connection tooltip. The viewer passes VR Client Host and Port to the client it launches, so the two ends always agree; the endpoint recorded in the build is only where a client started by hand dials. The notes are Messages: str() is English, and the window shows display_text().</extracomment>
         <translation type="unfinished">此文件夹中没有安装 VR 客户端（vr_client.json 不存在或无法读取）。“保存并运行”会像 install_vr.bat 一样把指定版本下载到 player/ 中；也可以选择存放 EMAP-SSN-VR.exe 的文件夹。</translation>
     </message>
     <message>
@@ -267,7 +287,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="unfinished">如果手动启动，它会改为连接默认的 {host}:{port}。</translation>
     </message>
     <message>
-        <location filename="../../../commands/console.py" line="+80"/>
+        <location filename="../../../commands/console.py" line="+84"/>
         <source>The VR viewer has no Console window: everything it prints is in this terminal, and the log file {path} keeps every line of the session.</source>
         <translation type="unfinished">VR 查看器没有控制台窗口：它打印的所有内容都在此终端中，日志文件 {path} 保存了会话的每一行。</translation>
     </message>
@@ -280,7 +300,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
 <context>
     <name>Splash</name>
     <message>
-        <location filename="../../../bin/Desktop_Launcher_VR.py" line="+75"/>
+        <location filename="../../../bin/Desktop_Launcher_VR.py" line="+89"/>
         <source>VR Configuration</source>
         <translation type="unfinished">VR 配置</translation>
     </message>

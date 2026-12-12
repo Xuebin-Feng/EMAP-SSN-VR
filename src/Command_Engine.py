@@ -133,11 +133,13 @@ def _coerce_node_mask(mask, n_nodes):
     return result
 
 
-# The selection a shared command reads and leaves. Upstream they follow the
-# job of the desktop Viewer's command queue, which runs a waiting command with
-# the selection it was given; VR runs every command at once, so they read and
-# write viewer.selected_indices, as the commands did before.
+# The selection and effective edge cutoff a shared command reads and leaves.
+# Upstream they follow the job of the desktop Viewer's command queue, which
+# runs a waiting command with the selection and cutoff it was given; VR runs
+# every command at once with no cutoff slider, so they read and write
+# viewer.selected_indices and capture the viewer's inactive CutoffSnapshot.
 command_selection = _upstream.command_selection
+command_cutoff = _upstream.command_cutoff
 set_command_selection = _upstream.set_command_selection
 
 

@@ -391,11 +391,12 @@ class CommandSetIntegrationTests(unittest.TestCase):
         self.assertTrue(report.reason)
 
     def test_commands_that_differ_on_purpose_say_so_and_are_not_redundant(self):
-        """`console`, `help` and `jobs` load from upstream here, but their text and behaviour are VR's.
+        """`console`, `help`, `jobs` and `layout` load from upstream here, but their text or behaviour is VR's.
 
         The main program has a `help` of its own since the desktop Viewer gained one; the VR one lists VR's commands.
+        `layout` drives desktop-only 2D live simulation, 2D grid repacking and the cutoff slider with lazy Qt imports.
         """
-        for name in ("console", "help", "jobs"):
+        for name in ("console", "help", "jobs", "layout"):
             with self.subTest(name=name):
                 report = self.by_name[name]
                 self.assertEqual(report.state, cc.OVERRIDDEN)
@@ -587,6 +588,23 @@ class SharedHelperContractTests(unittest.TestCase):
         self.assertTrue(Command_Engine.set_command_selection(viewer, {1}))
         self.assertEqual(viewer.selected_indices, [1])
         self.assertEqual(Command_Engine.command_selection(SimpleNamespace()), [])
+
+    def test_command_cutoff_is_upstreams_and_captures_inactive_snapshot(self):
+        """cluster, hide and subcluster read the effective cutoff through this; VR has no cutoff slider."""
+        import Command_Engine
+        from types import SimpleNamespace
+        from desktop.Viewer_State import CutoffSnapshot
+
+        upstream = sys.modules["_upstream_Command_Engine"]
+        self.assertIs(Command_Engine.command_cutoff, upstream.command_cutoff)
+        viewer = SimpleNamespace(edges=[(0, 1), (1, 2)], current_slider_threshold=0.5)
+        snapshot = Command_Engine.command_cutoff(viewer)
+        self.assertIsInstance(snapshot, CutoffSnapshot)
+        self.assertFalse(snapshot.active)
+        self.assertEqual(snapshot.threshold, 0.5)
+        self.assertIsNone(snapshot.percent)
+        self.assertEqual(snapshot.loaded_edge_count, 2)
+        self.assertEqual(snapshot.effective_edge_count, 2)
 
     def test_selection_error_is_a_value_error(self):
         """Existing `except ValueError` handlers must keep working."""
