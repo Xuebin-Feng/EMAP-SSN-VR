@@ -96,8 +96,7 @@ def print_help(viewer, msg, *, terminal_msg=None, report_message=True):
 show_status = _upstream.show_status
 
 
-# `reset`, `hide reset`, `color reset`, `group reset` and `label reset` all
-# reset through this, and the main program's version runs here as it is: it
+# `reset` runs through this, and the main program's version runs here as it is: it
 # reads only the state arrays, cfg (Settings_VR) and update_nodes /
 # update_edges, which the VR viewer has, and guards the desktop's label
 # visuals and console background. The fork it replaces had drifted: it

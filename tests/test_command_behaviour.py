@@ -248,6 +248,71 @@ class ResetTests(unittest.TestCase):
         self.assertFalse(viewer.visible_mask[0])
         self.assertEqual(viewer.undo_stack, [])
 
+    def test_reset_alpha_restores_opacity_keeps_rgb_and_is_undoable(self):
+        viewer = build_viewer()
+        viewer.current_colors[:] = [0.2, 0.6, 0.8, 0.3]
+        rgb_before = viewer.current_colors[:, :3].copy()
+
+        output = run_command(viewer, "reset opacities")
+        self.assertIn("Reset successful: alpha.", output)
+        self.assertIn("transparency", output)
+        np.testing.assert_allclose(viewer.current_colors[:, :3], rgb_before)
+        np.testing.assert_allclose(viewer.current_colors[:, 3], np.ones(viewer.n_nodes))
+        self.assertEqual(len(viewer.undo_stack), 1)
+
+        # Already opaque: no extra undo entry.
+        run_command(viewer, "reset alpha")
+        self.assertEqual(len(viewer.undo_stack), 1)
+
+        run_command(viewer, "undo")
+        np.testing.assert_allclose(viewer.current_colors[:, 3], np.full(viewer.n_nodes, 0.3, dtype=np.float32))
+
+    def test_reset_selection_clears_selection_without_pushing_undo(self):
+        viewer = build_viewer()
+        viewer.selected_indices = [0, 2, 4]
+        output = run_command(viewer, "reset selection")
+        self.assertIn("Reset successful: selection.", output)
+        self.assertIn("the selection", output)
+        self.assertEqual(viewer.selected_indices, [])
+        self.assertEqual(viewer.undo_stack, [])
+
+    def test_reset_cutoff_and_zoom_refuse_atomically_in_vr(self):
+        for target in ("cutoff", "threshold", "zoom", "view"):
+            with self.subTest(target=target):
+                viewer = build_viewer()
+                viewer.current_colors[:] = [0.9, 0.1, 0.2, 1.0]
+                before = viewer.current_colors.copy()
+                output = run_command(viewer, f"reset colors {target}")
+                self.assertIn("not available", output)
+                np.testing.assert_array_equal(viewer.current_colors, before)
+                self.assertEqual(viewer.undo_stack, [])
+
+    def test_legacy_command_reset_shortcuts_fail_without_changing_state(self):
+        for cmd, expected in (
+            ("color reset", "reset color"),
+            ("colour reset", "reset color"),
+            ("hide reset", "reset hide"),
+            ("group reset", "reset group"),
+            ("label reset", "reset cluster"),
+            ("cutoff reset", "not available in the VR viewer"),
+        ):
+            with self.subTest(cmd=cmd):
+                viewer = build_viewer()
+                viewer.current_colors[:] = [0.9, 0.1, 0.2, 1.0]
+                viewer.visible_mask[0] = False
+                viewer.group_labels[0].add("kinases")
+                viewer.cluster_labels = np.ones(viewer.n_nodes, dtype=int)
+                before_colors = viewer.current_colors.copy()
+                before_clusters = viewer.cluster_labels.copy()
+
+                output = run_command(viewer, cmd)
+                self.assertIn(expected, output)
+                np.testing.assert_array_equal(viewer.current_colors, before_colors)
+                self.assertFalse(viewer.visible_mask[0])
+                self.assertIn("kinases", viewer.group_labels[0])
+                np.testing.assert_array_equal(viewer.cluster_labels, before_clusters)
+                self.assertEqual(viewer.undo_stack, [])
+
 
 class UndoTests(unittest.TestCase):
     """Undo restores everything a command changed, and says whether it did."""
@@ -560,7 +625,7 @@ class HeadsetNoteTests(unittest.TestCase):
         self.assertTrue(output.rstrip().endswith(self.SELECTION), output)
 
     def test_a_command_that_changes_nothing_watched_gets_no_note(self):
-        for command in ("color #cluster_0# red", "hide #cluster_1#", "hide reset"):
+        for command in ("color #cluster_0# red", "hide #cluster_1#", "reset hide"):
             with self.subTest(command=command):
                 self.assertNotIn("Not shown in the headset", run_command(self.viewer, command))
 
