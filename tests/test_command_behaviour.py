@@ -621,7 +621,7 @@ class HelpReadsDeclarationsTests(unittest.TestCase):
         self.assertFalse(hasattr(help_command, "LOCAL_SUMMARIES"))
         viewer = build_viewer()
         output = run_command(viewer, "help")
-        for name in ("console", "export", "help", "jobs", "meta", "run"):
+        for name in ("export", "help", "jobs", "meta", "run"):
             with self.subTest(command=name):
                 summary = declarations(name).catalog_entry["summary"]
                 self.assertIn(summary, output)
@@ -1191,72 +1191,10 @@ class JobsCommandTests(JobControlFixture):
         self.assertIn("Run 'jobs help' for its usage in this viewer.", output)
         self.assertNotIn("is not a background job", output)
 
-
-class ConsoleCommandTests(unittest.TestCase):
-    """`console` in the headless viewer says its terminal is the console, in place of a refusal."""
-
-    def setUp(self):
-        self.viewer = build_viewer()
-
-    def run_bound(self, command):
-        context = RecordingContext()
-        with Viewer_Command_Portal.bind(context):
-            output = run_command(self.viewer, command)
-        return output, [status for status, _ in context.reports if status]
-
-    def test_console_says_the_output_is_in_this_terminal(self):
-        output, statuses = self.run_bound("console")
-        self.assertIn("The VR viewer has no Console window: everything it prints is in this terminal.", output)
-        self.assertNotIn("no window of that kind", output)
-        self.assertNotIn("is not available", output)
-        self.assertEqual(statuses, ["succeeded"], "asking where the output is has an answer: it is no failure")
-
-    def test_it_names_the_log_file_when_the_process_keeps_one(self):
-        from utilities import Console_Capture
-
-        log = os.path.join("logs", "vr-viewer-20261024-120000-1.log")
-        with mock.patch.object(Console_Capture, "current", return_value=SimpleNamespace(log_path=log)):
-            output, statuses = self.run_bound("console")
-        self.assertIn(f"in this terminal, and the log file {log} keeps every line of the session.", output)
-        self.assertEqual(statuses, ["succeeded"])
-
-    def test_a_capture_with_no_log_names_none(self):
-        from utilities import Console_Capture
-
-        with mock.patch.object(Console_Capture, "current", return_value=SimpleNamespace(log_path=None)):
-            output, _ = self.run_bound("console")
-        self.assertNotIn("log file", output)
-        self.assertIn("everything it prints is in this terminal.", output)
-
-    def test_an_argument_is_refused_with_the_usage(self):
-        output, statuses = self.run_bound("console now")
-        self.assertIn("Error: console takes no arguments, not 'now'.", output)
-        self.assertIn("Usage: console", output)
-        self.assertEqual(statuses, ["failed"])
-
-    def test_its_help_describes_this_viewer_not_the_desktop(self):
-        for command in ("console help", "console -h"):
-            with self.subTest(command=command):
-                output, statuses = self.run_bound(command)
-                self.assertIn("The VR viewer has no Console window.", output)
-                self.assertIn("the terminal it was started from is its console", " ".join(output.split()))
-                for desktop in ("Opens the Console window", "sidebar", "20,000", "Errors are red"):
-                    self.assertNotIn(desktop, output)
-                self.assertEqual(statuses, ["succeeded"])
-
-    def test_help_console_gives_the_vr_text(self):
-        output = run_command(self.viewer, "help console")
-        self.assertIn("the VR viewer has no Console window, and this terminal is its console.", output)
-        self.assertIn("(VR-specific implementation)", output)
-        self.assertIn("Run 'console help' for its usage in this viewer.", output)
-        self.assertNotIn("Needs a Viewer that shows windows", output)
-        self.assertNotIn("Open the Console window", output)
-
     def test_the_command_list_shows_it_as_vr_text(self):
         listing = run_command(self.viewer, "help")
-        self.assertRegex(listing, r"(?m)^    console +Say where this viewer's output is")
         self.assertRegex(listing, r"(?m)^    jobs +List the background file jobs")
-        self.assertNotRegex(listing, r"(?m)^  \* (console|jobs) ", "neither is listed as the main program's")
+        self.assertNotRegex(listing, r"(?m)^  \* jobs ", "jobs is not listed as the main program's")
 
 
 class PacketQueueTests(unittest.TestCase):

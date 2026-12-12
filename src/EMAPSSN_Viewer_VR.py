@@ -633,8 +633,13 @@ class HeadlessViewer:
 
         module_name = f"commands.{command_name}"
         try:
-            module = importlib.import_module(module_name)
-            importlib.reload(module)
+            module = None
+            if not Command_Declarations._has_override_module(command_name):
+                import Core_Commands
+                module = Core_Commands.get_command(command_name)
+            if module is None:
+                module = importlib.import_module(module_name)
+                importlib.reload(module)
         except ModuleNotFoundError as error:
             # Discriminate "no such command" from "this command's dependency is
             # missing"; the old handler reported both as "Unknown command",

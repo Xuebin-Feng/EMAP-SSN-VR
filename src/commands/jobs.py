@@ -20,11 +20,6 @@ OVERRIDE_REASON is read by Command_Compatibility_VR, which would otherwise take 
 override for a redundant one: the main program's module loads in this process, and is
 run by this one.
 """
-import importlib.util
-import os
-import sys
-
-import _bootstrap_vr
 import Command_Engine
 from desktop.Command_Metadata import entry
 
@@ -33,28 +28,12 @@ CATALOG_ENTRY = entry('List the background file jobs (logo, label) that wait or 
 
 OVERRIDE_REASON = "its help describes slow commands, undo, the Session card and windows this viewer has not; runs the main command"
 
-_UPSTREAM = "_upstream_commands_jobs"
-
 
 def _upstream():
-    """The main program's ``jobs`` module, loaded by path under a private name.
+    """The main program's built-in ``jobs`` command from ``Core_Commands``."""
+    import Core_Commands
 
-    ``commands.jobs`` is this module, so the main one cannot be imported by its own name.
-    It is loaded once: the dispatcher reloads this module at each call, and the main
-    one's functions are what ``run`` hands the work to.
-    """
-    module = sys.modules.get(_UPSTREAM)
-    if module is None:
-        path = os.path.join(_bootstrap_vr.SRC_DIR, "commands", "jobs.py")
-        spec = importlib.util.spec_from_file_location(_UPSTREAM, path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[_UPSTREAM] = module
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            sys.modules.pop(_UPSTREAM, None)
-            raise
-    return module
+    return Core_Commands.get_command("jobs")
 
 
 def print_help():

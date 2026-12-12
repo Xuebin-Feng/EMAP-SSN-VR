@@ -1366,22 +1366,37 @@ class DisabledCommandTests(unittest.TestCase):
                 self.statuses.append(status)
 
         viewer = build_viewer()
-        for name in ("agent", "esmfold", "layout", "tree", "zoom", "print"):
+        for name in ("agent", "cutoff", "esmfold", "play", "print", "repack", "threshold", "tree", "zoom"):
             with self.subTest(command=name):
                 outcomes = Outcomes()
                 with Viewer_Command_Portal.bind(outcomes):
                     run_command(viewer, name)
                 self.assertIn("failed", outcomes.statuses)
 
-    def test_layout_refuses_cleanly_without_changing_positions(self):
+    def test_desktop_layout_commands_refuse_cleanly_without_changing_positions(self):
         viewer = build_viewer()
         before_pos = viewer.pos.copy()
-        for command in ("layout", "layout play", "layout repack", "layout cutoff"):
+        for command, expected in (
+            ("play", "play is not available in the VR viewer"),
+            ("play stop", "play is not available in the VR viewer"),
+            ("repack", "repack is not available in the VR viewer"),
+            ("repack circle", "repack is not available in the VR viewer"),
+            ("cutoff", "cutoff is not available in the VR viewer"),
+            ("cutoff 0.5", "cutoff is not available in the VR viewer"),
+            ("threshold 50%", "cutoff is not available in the VR viewer"),
+        ):
             with self.subTest(command=command):
                 output = run_command(viewer, command)
-                self.assertIn("layout is not available in the VR viewer", output)
+                self.assertIn(expected, output)
                 self.assertNotIn("Traceback", output)
         np.testing.assert_array_equal(viewer.pos, before_pos)
+
+    def test_removed_commands_are_unknown(self):
+        viewer = build_viewer()
+        for command in ("console", "layout"):
+            with self.subTest(command=command):
+                output = run_command(viewer, command)
+                self.assertIn(f"Unknown command: {command}", output)
 
     def test_alignment_requires_a_path(self):
         viewer = build_viewer()

@@ -46,12 +46,21 @@ CATALOG_ENTRY = entry('List the available commands, or describe one.')
 OVERRIDE_REASON = "it lists and describes the VR viewer's commands, which differ from the desktop Viewer's"
 
 try:
-    from desktop.Command_Metadata import COMMAND_METADATA, alias_map, declarations, get_command_metadata
+    from desktop.Command_Metadata import (
+        COMMAND_METADATA,
+        alias_map,
+        core_command_names,
+        declarations,
+        get_command_metadata,
+    )
 except Exception:  # pragma: no cover - only if the parent checkout is broken
     COMMAND_METADATA = {}
 
     def alias_map():
         return None
+
+    def core_command_names():
+        return ()
 
     def declarations(name):
         return None
@@ -64,16 +73,18 @@ TERMINAL_COMMANDS = Command_Engine.TERMINAL_COMMANDS
 
 
 def _available_commands():
-    """Every importable command, and whether VR overrides it.
+    """Every available command (VR overrides, built-in core commands, and upstream plugins), and whether VR overrides it.
 
     ``commands.__path__`` holds this package's directory followed by the main
-    program's ``src/commands``, so the same search order the dispatcher uses is
+    program's ``src/commands``, while built-in core commands live in
+    ``src/Core_Commands.py``. The same precedence the dispatcher uses is
     reproduced here. The terminal's own words are listed as VR's.
     """
     import commands
 
     local_dir = os.path.dirname(os.path.abspath(__file__))
     found = {}
+    local_scanned = False
     for entry in commands.__path__:
         try:
             names = sorted(os.listdir(entry))
@@ -84,8 +95,15 @@ def _available_commands():
             if not filename.endswith(".py") or filename.startswith("_"):
                 continue
             name = filename[:-3]
-            # First path entry wins, matching import resolution.
+            # First path entry wins, matching dispatch resolution.
             found.setdefault(name, is_local)
+        if is_local:
+            local_scanned = True
+            for name in core_command_names():
+                found.setdefault(name, False)
+    if not local_scanned:
+        for name in core_command_names():
+            found.setdefault(name, False)
     for name in TERMINAL_COMMANDS:
         found.setdefault(name, True)
     return found

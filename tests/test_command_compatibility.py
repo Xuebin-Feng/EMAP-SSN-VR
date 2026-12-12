@@ -368,7 +368,7 @@ class CommandSetIntegrationTests(unittest.TestCase):
         )
 
     def test_the_whole_upstream_command_set_is_covered(self):
-        upstream = set(cc._command_modules(cc.UPSTREAM_COMMAND_DIR))
+        upstream = set(cc._command_modules(cc.UPSTREAM_COMMAND_DIR)) | set(cc._core_command_names())
         self.assertTrue(upstream, "no upstream commands found")
         self.assertTrue(upstream.issubset(set(self.by_name)))
 
@@ -379,24 +379,18 @@ class CommandSetIntegrationTests(unittest.TestCase):
         self.assertEqual(report.upstream_blocker.kind, cc.GUI)
 
     def test_desktop_render_commands_are_detected(self):
-        """Upstream zoom drives the desktop camera through Viewer_Zoom (Qt), which the VR client replaces, so VR keeps its own zoom.
-
-        The test pins the outcome, not which probe finds the coupling: the upstream copy is not
-        usable here, so VR's own zoom stays, needs no OVERRIDE_REASON, and reports ok.
-        """
-        report = self.by_name["zoom"]
-        self.assertFalse(report.upstream_usable)
-        self.assertEqual(report.state, cc.OVERRIDDEN)
-        self.assertEqual(report.status, cc.OK)
-        self.assertTrue(report.reason)
+        """Upstream zoom/play/repack/cutoff drive desktop-only Qt/VisPy facilities, so VR keeps its own overrides."""
+        for name in ("zoom", "play", "repack", "cutoff"):
+            with self.subTest(name=name):
+                report = self.by_name[name]
+                self.assertFalse(report.upstream_usable)
+                self.assertEqual(report.state, cc.OVERRIDDEN)
+                self.assertEqual(report.status, cc.OK)
+                self.assertTrue(report.reason)
 
     def test_commands_that_differ_on_purpose_say_so_and_are_not_redundant(self):
-        """`console`, `help`, `jobs` and `layout` load from upstream here, but their text or behaviour is VR's.
-
-        The main program has a `help` of its own since the desktop Viewer gained one; the VR one lists VR's commands.
-        `layout` drives desktop-only 2D live simulation, 2D grid repacking and the cutoff slider with lazy Qt imports.
-        """
-        for name in ("console", "help", "jobs", "layout"):
+        """`help` and `jobs` load cleanly from upstream Core_Commands, but their text or behaviour is VR's."""
+        for name in ("help", "jobs"):
             with self.subTest(name=name):
                 report = self.by_name[name]
                 self.assertEqual(report.state, cc.OVERRIDDEN)
@@ -431,11 +425,19 @@ class ResolutionTests(unittest.TestCase):
             cls.reports = cc.analyse()
         cls.local_dir = os.path.normcase(cc.LOCAL_COMMAND_DIR)
         cls.upstream_dir = os.path.normcase(cc.UPSTREAM_COMMAND_DIR)
+        cls.upstream_core_file = os.path.normcase(os.path.abspath(cc.UPSTREAM_CORE_COMMANDS))
 
     def _origin(self, name):
         import importlib
+        import Command_Declarations
 
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            if not Command_Declarations._has_override_module(name):
+                import Core_Commands
+
+                core = Core_Commands.get_command(name)
+                if core is not None:
+                    return core, os.path.normcase(os.path.abspath(Core_Commands.__file__))
             module = importlib.import_module(f"commands.{name}")
             importlib.reload(module)
         return module, os.path.normcase(
@@ -459,10 +461,12 @@ class ResolutionTests(unittest.TestCase):
             report.name for report in self.reports if report.state == cc.SHARED
         ]
         self.assertTrue(shared, "expected at least one shared command")
+        core_names = set(cc._core_command_names())
         for name in shared:
             module, origin = self._origin(name)
+            expected = self.upstream_core_file if name in core_names else self.upstream_dir
             self.assertEqual(
-                origin, self.upstream_dir, f"{name} did not come from src/commands"
+                origin, expected, f"{name} did not come from the main program"
             )
             self.assertTrue(callable(getattr(module, "run", None)), name)
 
@@ -535,9 +539,7 @@ class SharedHelperContractTests(unittest.TestCase):
                 if report.state == cc.SHARED
             ]
 
-    def _missing(self, path):
-        with open(path, encoding="utf-8") as handle:
-            tree = self.ast.parse(handle.read(), filename=path)
+    def _missing_in_tree(self, tree):
         gaps = set()
         for node in self.ast.walk(tree):
             if not isinstance(node, self.ast.Attribute):
@@ -552,11 +554,21 @@ class SharedHelperContractTests(unittest.TestCase):
                 gaps.add(f"{owner.id}.{node.attr}")
         return sorted(gaps)
 
+    def _missing(self, path):
+        with open(path, encoding="utf-8") as handle:
+            tree = self.ast.parse(handle.read(), filename=path)
+        return self._missing_in_tree(tree)
+
     def test_shared_commands_find_every_helper_they_call(self):
         gaps = {}
+        core_names = set(cc._core_command_names())
+        core_tree = cc._parse(cc.UPSTREAM_CORE_COMMANDS) if core_names else None
         for name in self.shared:
-            path = os.path.join(cc.UPSTREAM_COMMAND_DIR, f"{name}.py")
-            missing = self._missing(path)
+            if name in core_names and core_tree is not None:
+                missing = self._missing_in_tree(cc._core_command_slice(core_tree, name))
+            else:
+                path = os.path.join(cc.UPSTREAM_COMMAND_DIR, f"{name}.py")
+                missing = self._missing(path)
             if missing:
                 gaps[name] = missing
         self.assertEqual(gaps, {}, f"helpers missing from opt_vr: {gaps}")

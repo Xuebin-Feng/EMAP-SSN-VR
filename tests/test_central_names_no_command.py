@@ -48,7 +48,6 @@ CENTRAL_FILES = (
 #: (file, string) -> why the string is not a command being named.
 ALLOWED = {
     ("EMAPSSN_Viewer_VR.py", "run"): "the entry point every command module must have (hasattr(module, 'run')), not a command",
-    ("EMAPSSN_Viewer_VR.py", "console"): "part of the file name of Godot's console wrapper (<name>.console.exe), not a command",
     ("EMAPSSN_Viewer_VR.py", "alignment"): "the viewer's own attribute holding the loaded alignment (getattr(self, 'alignment')), not a command",
     ("EMAPSSN_Viewer_VR.py", "embedding"): "the viewer's own attribute holding the loaded embedding, not a command",
     ("Command_Engine.py", "alignment"): "the viewer attribute holding the loaded alignment (getattr(viewer, 'alignment')), not a command",
@@ -57,8 +56,13 @@ ALLOWED = {
 
 
 def command_names():
-    """Every command module's name, in the main program's commands and in opt_vr's."""
-    names = set()
+    """Every command's name, in the main program's Core_Commands.py and src/commands, and in opt_vr's."""
+    import sys
+    if MAIN_SRC not in sys.path:
+        sys.path.insert(0, MAIN_SRC)
+    from desktop.Command_Metadata import core_command_names
+
+    names = set(core_command_names())
     for folder in (os.path.join(MAIN_SRC, "commands"), os.path.join(VR_SRC, "commands")):
         for filename in os.listdir(folder):
             if filename.endswith(".py") and not filename.startswith("_"):

@@ -350,8 +350,10 @@ program's `src/resources/languages/README.md` explains the catalogs.
 
 ## Which commands are shared
 
-`src/commands/` falls through to the main program's `src/commands`, so a
-command is either shared from upstream or overridden here.
+`src/commands/` overrides the desktop commands that cannot run headless, and
+otherwise falls through to the main program's built-in `src/Core_Commands.py`
+and plugin `src/commands/` modules, so every command is either shared from
+upstream or overridden here.
 `src/Command_Compatibility_VR.py` decides which, instead of leaving it to
 memory — that is how the previous fork drifted.
 
@@ -383,15 +385,15 @@ override needs a reason that survives being said out loud:
 | --- | --- |
 | `agent`, `esmfold`, `tree` | Driven end-to-end through the Viewer web server, which is out of scope for this port (`tree` opens a browser page, and upstream's module cannot even be loaded without PySide6). Stubs that explain, instead of an AttributeError inside a web backend. |
 | `zoom` | Drives a VisPy camera on a canvas this process has no equivalent of; the headset owns the viewpoint. |
+| `play`, `repack`, `cutoff` (`threshold`) | Drive the desktop 2D viewer's live SSN physics simulation, 2D boolean-grid component repacking, and interactive cutoff slider. The VR viewer is headless and 3D: positions and edges are sent once during the initial binary handshake. Stubs explain why and point to VR Configuration. |
 | `print` | Upstream screen-grabs the canvas. A VR figure has to be rebuilt from the state arrays and projected onto a chosen plane, which is a different command. Disabled until that is designed. |
 | `alignment`, `embedding`, `run` | Upstream opens a Qt file dialog. Identical once the file is chosen, except that a Python script `run` names runs in the foreground here, where the desktop viewer runs it in the background to keep its window responsive; the path is an argument here. |
 | `export` | Upstream pops the system file manager through `desktop.Desktop_App`, which reaches PySide6. Otherwise a verbatim copy — keep it diffable. |
-| `console` | Upstream opens the desktop Viewer's Console window and, where there is none, refuses. This viewer is a terminal program: its terminal is its console, so the command says that, names the log file when the process keeps one (the main program's `Console_Capture`), and succeeds. Upstream's module loads here; the override is deliberate (`OVERRIDE_REASON`). |
-| `jobs` | The listing and the cancelling are upstream's command, run on this viewer's scheduler. What differs is its help, which upstream writes for a command queue, the Session card and windows this viewer has not. Deliberate (`OVERRIDE_REASON`). |
+| `jobs` | The listing and the cancelling are upstream's built-in `Core_Commands` `jobs` command, run on this viewer's scheduler. What differs is its help, which upstream writes for a command queue, the Session card and windows this viewer has not. Deliberate (`OVERRIDE_REASON`). |
 | `help` | Upstream lists the desktop Viewer's commands and shows one by running that command's own `help`. This viewer's `help` describes its own commands (saying which ones VR replaces) and the terminal's `exit` and `quit`, without running any command. Deliberate (`OVERRIDE_REASON`). |
 | `meta` | The web spreadsheet UI. Upload, download and column deletion are the main program's `Metadata_Core` functions, called directly. One addition: `meta download <file> <expression>` takes a trailing selection expression, which `Metadata_Core.download_metadata` has always accepted and the desktop command does not expose. The expression runs to the end of the line, so it may contain spaces (`meta download long.csv {Length > 500} & #cluster_1#`). |
 
-Anything not on that list is served from `src/commands`, so it cannot drift.
+Anything not on that list is served from `src/Core_Commands.py` (`undo`, `redo`, `reset`, `save`) or `src/commands/`, so it cannot drift.
 
 Where a command is overridden only because upstream's module reaches a toolkit,
 the fix is to move the toolkit-free part somewhere both front ends can import

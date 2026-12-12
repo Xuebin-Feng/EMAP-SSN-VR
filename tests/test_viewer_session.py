@@ -337,9 +337,9 @@ class SessionRestoreTests(unittest.TestCase):
 class HelpTextTests(unittest.TestCase):
     def test_a_stub_is_summarised_for_users(self):
         output = run_command(make_viewer(), "help")
-        for name in ("agent", "esmfold", "layout", "print", "tree", "zoom"):
+        for name in ("agent", "cutoff", "esmfold", "play", "print", "repack", "tree", "zoom"):
             with self.subTest(command=name):
-                # Local commands are listed as "    <name>  <summary>".
+                # Local commands are listed as "    <name> [aliases]  <summary>".
                 line = next(row for row in output.splitlines() if row.split()[:1] == [name])
                 self.assertIn("Not available in the VR viewer", line)
                 self.assertNotIn("instead of crashing", line)

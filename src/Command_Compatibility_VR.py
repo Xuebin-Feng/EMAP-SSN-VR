@@ -87,6 +87,7 @@ VR_SRC_DIR = _bootstrap_vr.VR_SRC_DIR
 SRC_DIR = _bootstrap_vr.SRC_DIR
 
 UPSTREAM_COMMAND_DIR = os.path.join(SRC_DIR, "commands")
+UPSTREAM_CORE_COMMANDS = os.path.join(SRC_DIR, "Core_Commands.py")
 LOCAL_COMMAND_DIR = os.path.join(VR_SRC_DIR, "commands")
 
 #: Toolkits that cannot exist in a process whose renderer is the VR client.
@@ -278,9 +279,8 @@ def _standin_supplied(tree):
     return supplied
 
 
-def required_viewer_attrs(path):
-    """Viewer attributes ``path`` reads without guarding or assigning them first."""
-    tree = _parse(path)
+def required_viewer_attrs_from_tree(tree):
+    """Viewer attributes ``tree`` reads without guarding or assigning them first."""
     owners = {VIEWER_PARAM}
     loaded, stored = _attribute_access(tree, owners)
     optional, setattr_stored, getattr_loaded = _builtin_access(tree, owners)
@@ -291,6 +291,103 @@ def required_viewer_attrs(path):
         - optional
         - _standin_supplied(tree)
     )
+
+
+def required_viewer_attrs(path):
+    """Viewer attributes ``path`` reads without guarding or assigning them first."""
+    return required_viewer_attrs_from_tree(_parse(path))
+
+
+def _core_command_slice(tree, name):
+    """Top-level definitions in ``Core_Commands.py`` reachable from command ``name``'s handlers."""
+    top_defs = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+    roots = (
+        f"_run_{name}",
+        f"_plan_{name}",
+        f"_start_{name}",
+        f"_compute_{name}",
+        f"_apply_{name}",
+        f"_queue_kind_{name}",
+        f"_acts_on_jobs_{name}",
+        f"_print_help_{name}",
+    )
+    visited = []
+    seen = set()
+    queue = [root for root in roots if root in top_defs]
+    while queue:
+        current = queue.pop(0)
+        if current in seen:
+            continue
+        seen.add(current)
+        node = top_defs[current]
+        visited.append(node)
+        for child in ast.walk(node):
+            if isinstance(child, ast.Name) and child.id in top_defs and child.id not in seen:
+                queue.append(child.id)
+    return ast.Module(body=visited, type_ignores=[])
+
+
+def probe_lazy_imports(tree, denied=GUI_PACKAGES):
+    """Probe imports inside one command's AST slice under the headless GUI-deny finder."""
+    import importlib
+
+    targets = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                targets.append(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if not node.names:
+                targets.append(node.module)
+            else:
+                for alias in node.names:
+                    targets.append(node.module if alias.name == "*" else (node.module, alias.name))
+    if not targets:
+        return None
+    finder = _GuiDenyFinder(denied)
+    sys.meta_path.insert(0, finder)
+    noise = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(noise), contextlib.redirect_stderr(noise):
+            for item in targets:
+                if isinstance(item, tuple):
+                    mod, attr = item
+                    full = f"{mod}.{attr}"
+                    try:
+                        spec = importlib.util.find_spec(full)
+                    except DesktopOnlyImport as error:
+                        return Blocker(error.module_name, _blame_frame(sys.exc_info()[2]), kind=GUI)
+                    except (ModuleNotFoundError, ValueError):
+                        spec = None
+                    target = full if spec is not None else mod
+                else:
+                    target = item
+                try:
+                    importlib.import_module(target)
+                except DesktopOnlyImport as error:
+                    return Blocker(error.module_name, _blame_frame(sys.exc_info()[2]), kind=GUI)
+                except ModuleNotFoundError as error:
+                    missing = error.name or ""
+                    return Blocker(
+                        missing or type(error).__name__,
+                        _blame_frame(sys.exc_info()[2]),
+                        str(error) or None,
+                        kind=ERROR if _is_project_module(missing) else DEPENDENCY,
+                    )
+                except Exception as error:
+                    return Blocker(
+                        type(error).__name__,
+                        _blame_frame(sys.exc_info()[2]),
+                        str(error) or None,
+                        kind=ERROR,
+                    )
+        return None
+    finally:
+        sys.meta_path.remove(finder)
 
 
 def viewer_surface(providers=VIEWER_PROVIDERS):
@@ -523,6 +620,15 @@ def declared_override_reason(path):
     return None
 
 
+def _core_command_names():
+    """Names of built-in upstream core commands declared in ``src/Core_Commands.py``."""
+    if not os.path.isfile(UPSTREAM_CORE_COMMANDS):
+        return ()
+    from desktop.Command_Metadata import core_command_names
+
+    return core_command_names()
+
+
 def _command_modules(directory):
     if not os.path.isdir(directory):
         return {}
@@ -534,31 +640,48 @@ def _command_modules(directory):
 
 
 def analyse(names=None, surface=None):
-    """Probe every command and return one CommandReport each, sorted by name."""
-    upstream = _command_modules(UPSTREAM_COMMAND_DIR)
+    """Probe every command (built-in core commands and plugin commands) and return one CommandReport each."""
+    upstream_plugins = _command_modules(UPSTREAM_COMMAND_DIR)
+    upstream_core = {name: UPSTREAM_CORE_COMMANDS for name in _core_command_names()}
+    upstream = {**upstream_plugins, **upstream_core}
     local = _command_modules(LOCAL_COMMAND_DIR)
     surface = viewer_surface() if surface is None else surface
 
     selected = sorted(set(upstream) | set(local)) if names is None else sorted(names)
+    needs_core = any(name in upstream_core for name in selected)
+    core_tree = _parse(UPSTREAM_CORE_COMMANDS) if needs_core and os.path.isfile(UPSTREAM_CORE_COMMANDS) else None
+    core_blocker = (
+        probe_import(UPSTREAM_CORE_COMMANDS, "_probe_upstream_Core_Commands")
+        if needs_core and os.path.isfile(UPSTREAM_CORE_COMMANDS)
+        else None
+    )
+
     reports = []
     for name in selected:
         upstream_path = upstream.get(name)
         local_path = local.get(name)
+        if name in upstream_core and core_tree is not None:
+            sub_tree = _core_command_slice(core_tree, name)
+            upstream_blocker = core_blocker or probe_lazy_imports(sub_tree)
+            upstream_missing = tuple(sorted(required_viewer_attrs_from_tree(sub_tree) - surface))
+        else:
+            upstream_blocker = (
+                probe_import(upstream_path, f"_probe_upstream_{name}")
+                if upstream_path
+                else None
+            )
+            upstream_missing = (
+                tuple(sorted(required_viewer_attrs(upstream_path) - surface))
+                if upstream_path
+                else ()
+            )
         reports.append(
             CommandReport(
                 name=name,
                 upstream_path=upstream_path,
                 local_path=local_path,
-                upstream_blocker=(
-                    probe_import(upstream_path, f"_probe_upstream_{name}")
-                    if upstream_path
-                    else None
-                ),
-                upstream_missing=(
-                    tuple(sorted(required_viewer_attrs(upstream_path) - surface))
-                    if upstream_path
-                    else ()
-                ),
+                upstream_blocker=upstream_blocker,
+                upstream_missing=upstream_missing,
                 local_blocker=(
                     probe_import(local_path, f"_probe_local_{name}")
                     if local_path
