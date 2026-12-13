@@ -1251,7 +1251,7 @@ class JobsCommandTests(JobControlFixture):
 
     def test_help_jobs_gives_the_vr_text(self):
         output = self.jobs("help jobs")
-        self.assertIn("List the background file jobs (logo, label)", output)
+        self.assertIn("List the background file jobs (logo, label, identity)", output)
         self.assertIn("(VR-specific implementation)", output)
         self.assertIn("Run 'jobs help' for its usage in this viewer.", output)
         self.assertNotIn("is not a background job", output)

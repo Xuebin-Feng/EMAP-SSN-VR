@@ -171,8 +171,8 @@ it is empty. While no client is connected only the newest packet is kept, and
 the queue is emptied just before a new client's initial packet, which carries
 the current state.
 
-`label` and `logo` write their files on one more daemon thread, started by the
-first such job; it never touches the socket.
+`label`, `logo` and `identity` write their files on one more daemon thread,
+started by the first such job; it never touches the socket.
 
 ## Known limitations
 
@@ -185,8 +185,8 @@ Each of these needs a coordinated change to both server and client to lift.
    visually.
 2. **Selection doesn't cross over.** The client tracks hover and selection
    itself and never sends them. A terminal command using `$sele$` can't see
-   what the user picked in the headset, and a terminal `select` doesn't
-   appear in the headset.
+   what the user picked in the headset, and a terminal `select` or
+   `reset selection` doesn't appear in the headset.
 3. **There is no shape channel.** `viewer.current_shapes` is maintained and
    saved to the cache but never sent.
 4. **Nodes have no identity on the wire.** Headers are never sent, so nothing
@@ -202,12 +202,15 @@ Each of these needs a coordinated change to both server and client to lift.
    (`player/source/shaders/node_impostor.gdshader`) uses only the RGB, so
    every node is drawn opaque. A translucent node, such as noise after
    `cluster` (alpha 0.4) or anything given an alpha by `color`, looks like an
-   opaque one in the headset. Sizes are shown.
+   opaque one in the headset, and restoring opacity with `reset alpha` produces
+   no visual change there either. Sizes are shown.
 
 Limitations 1 to 3 and 7 mean a terminal command can succeed without the
 headset showing its change. The VR terminal ends the output of such a command
-with a note, for example `(Not shown in the headset: node shapes.)` or
-`(Not shown in the headset: transparency.)`. The note follows any command: the
+with a note, for example `(Not shown in the headset: node shapes.)`,
+`(Not shown in the headset: the selection.)` (such as `select` or
+`reset selection`), or `(Not shown in the headset: transparency.)` (such as
+`color` with alpha, `cluster`, or `reset alpha`). The note follows any command: the
 viewer watches the state the headset cannot show (node shapes, positions,
 the selection and the alpha of every colour) around every command it runs, and
 says so when a command that succeeded changed one of them, whichever command

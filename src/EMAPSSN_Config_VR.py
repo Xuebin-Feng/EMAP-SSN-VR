@@ -2726,7 +2726,7 @@ if __name__ == "__main__":
                     facts=False,
                 ),
                 "TARGET_CACHE_FILE": Tip(
-                    translate("Config", "Selects a pre-computed 2D layout coordinate cache file (`.h5`) from the cache directory."),
+                    translate("Config", "Selects a pre-computed 3D layout coordinate cache file (`.h5`) from the cache directory."),
                     details=(translate("Config", "Instantly restores previously computed node positions to bypass physics simulation."),),
                 ),
                 "NEW_CACHE_NAME": Tip(
@@ -2898,7 +2898,7 @@ if __name__ == "__main__":
                     live=self._folder_note("HDF5_DIR"),
                 ),
                 "SAVED_LAYOUT_DIR": Tip(
-                    translate("Config", "Directory where calculated 2D layout coordinate files and network metadata (`.h5`) are saved and loaded."),
+                    translate("Config", "Directory where calculated 3D layout coordinate files and network metadata (`.h5`) are saved and loaded."),
                     details=(translate("Config", "Serves as the layout cache to avoid recalculating layouts when reopening networks."),),
                     live=self._folder_note("SAVED_LAYOUT_DIR"),
                 ),

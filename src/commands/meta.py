@@ -22,7 +22,7 @@ the same code, matched by the same strict full-header rule, and reported with
 the same message as one uploaded on the desktop.
 
 That module exists because of this command. The logic had always been Qt-free,
-but it sat in ``web_ui/meta_backend.py`` behind a module-level PySide6 import,
+but it sat in ``src/web_ui/meta/meta_backend.py`` behind a module-level PySide6 import,
 so a headless process could not reach it and this command carried its own
 parallel implementation - which had drifted into a different set of verbs
 (``list``, index-based upload) and a different file format default.

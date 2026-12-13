@@ -74,6 +74,10 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Selects a pre-computed 3D layout coordinate cache file (`.h5`) from the cache directory.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Shape of the volume that disconnected components are packed into around the largest one: a cube for Square, a ball for Circle.</source>
         <translation type="unfinished"></translation>
     </message>
@@ -83,6 +87,10 @@
     </message>
     <message>
         <source>How the 3D coordinates are computed: SSN simulates physics, while UMAP and PaCMAP compute them directly from each node&apos;s strongest edges.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Directory where calculated 3D layout coordinate files and network metadata (`.h5`) are saved and loaded.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

@@ -15,11 +15,11 @@
 
 """Qt-free stand-in for the main program's background job scheduler.
 
-The shared `label` and `logo` commands validate and snapshot their inputs on
-the command thread, then hand the expensive work to
+The shared `label`, `logo` and `identity` commands validate and snapshot their
+inputs on the command thread, then hand the expensive work to
 ``viewer.background_job_scheduler``. The main program's scheduler is a QObject
 that reports through Qt signals, so it cannot load in this headless process;
-without a scheduler both commands stopped after validation with "the
+without a scheduler those commands stopped after validation with "the
 background job scheduler is unavailable".
 
 This keeps the contract those commands rely on: jobs run in strict FIFO order

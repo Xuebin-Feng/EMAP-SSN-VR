@@ -38,8 +38,14 @@ class ConfigWindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with vr_config_session() as session:
+            from desktop.Tip_Panel import Tip
+
             window = session.window
             namespace = session.namespace
+
+            def tip_text(tip):
+                return " ".join(tip.texts()) if isinstance(tip, Tip) else str(tip)
+
             cls.report = {
                 "title": window.windowTitle(),
                 "tabs": [window.tabs.tabText(i) for i in range(window.tabs.count())],
@@ -62,6 +68,14 @@ class ConfigWindowTests(unittest.TestCase):
                 "rmsd_module_default": namespace["RMSD_THRESHOLD"],
                 "rmsd_profile_default": namespace["PHYSICS_PROFILE_DEFAULTS"]["RMSD_THRESHOLD"],
                 "rmsd_widget_text": window.inputs["RMSD_THRESHOLD"].text(),
+                "vr_3d_tips": {
+                    key: tip_text(window.tip_db_keys[key])
+                    for key in ("TARGET_CACHE_FILE", "LAYOUT_METHOD", "SAVED_LAYOUT_DIR", "PACKING_GEOMETRY")
+                },
+                "tips_mentioning_2d": sorted(
+                    key for key, tip in window.tip_db_keys.items()
+                    if "2D" in tip_text(tip)
+                ),
             }
 
     def test_window_identifies_itself_as_the_vr_configuration(self):
@@ -152,6 +166,16 @@ class ConfigWindowTests(unittest.TestCase):
         self.assertEqual(self.report["rmsd_module_default"], 0.0001)
         self.assertEqual(self.report["rmsd_profile_default"], 0.0001)
         self.assertEqual(self.report["rmsd_widget_text"], "0.0001")
+
+    def test_four_vr_tooltips_describe_3d_layouts(self):
+        tips = self.report["vr_3d_tips"]
+        for key in ("TARGET_CACHE_FILE", "LAYOUT_METHOD", "SAVED_LAYOUT_DIR"):
+            self.assertIn("3D", tips[key], key)
+            self.assertNotIn("2D", tips[key], key)
+        self.assertIn("volume", tips["PACKING_GEOMETRY"])
+        self.assertIn("cube", tips["PACKING_GEOMETRY"])
+        self.assertIn("ball", tips["PACKING_GEOMETRY"])
+        self.assertEqual(self.report["tips_mentioning_2d"], [])
 
 
 class ConsoleTests(unittest.TestCase):

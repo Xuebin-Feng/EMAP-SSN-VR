@@ -2,7 +2,7 @@
 # Author affiliation: University of Toronto
 # SPDX-License-Identifier: Apache-2.0
 
-"""jobs: list the background file jobs (logo, label) that wait or run, and cancel them.
+"""jobs: list the background file jobs (logo, label, identity) that wait or run, and cancel them.
 
 The listing and the cancelling are the main program's ``jobs`` command, run as it is on
 this viewer's background job scheduler (Background_Job_Scheduler_VR), which gives it what
@@ -24,7 +24,7 @@ import Command_Engine
 from desktop.Command_Metadata import entry
 
 # What `help` says of this command (read from the source, without importing it).
-CATALOG_ENTRY = entry('List the background file jobs (logo, label) that wait or run, or cancel them. Every other command runs at once.')
+CATALOG_ENTRY = entry('List the background file jobs (logo, label, identity) that wait or run, or cancel them. Every other command runs at once.')
 
 OVERRIDE_REASON = "its help describes slow commands, undo, the Session card and windows this viewer has not; runs the main command"
 
@@ -47,7 +47,7 @@ def print_help():
 
     Description:
       This viewer runs every command at once, as it is typed. The slow ones that
-      write a file (logo, label) run in the background instead, one at a time in
+      write a file (logo, label, identity) run in the background instead, one at a time in
       the order they were given, while the prompt stays free: those are the jobs.
       jobs lists them, numbered, and cancels them.
 

@@ -173,11 +173,21 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="unfinished">查看器及其命令控制台会继续运行，便于调试。</translation>
     </message>
     <message>
+        <location line="+143"/>
+        <source>Selects a pre-computed 3D layout coordinate cache file (`.h5`) from the cache directory.</source>
+        <translation type="unfinished">从缓存目录中选择预先计算的三维布局坐标缓存文件（`.h5`）。</translation>
+    </message>
+    <message>
+        <location line="+172"/>
+        <source>Directory where calculated 3D layout coordinate files and network metadata (`.h5`) are saved and loaded.</source>
+        <translation type="unfinished">保存和加载计算得到的三维布局坐标文件及网络元数据（`.h5`）的目录。</translation>
+    </message>
+    <message>
         <source>Maintains consistent network connectivity and density without manually tuning raw score cutoffs (overrides threshold).</source>
         <translation type="obsolete">无需手动调整原始得分阈值即可保持一致的网络连通性和密度（优先于阈值）。</translation>
     </message>
     <message>
-        <location line="+262"/>
+        <location line="-53"/>
         <source>Shape of the volume that disconnected components are packed into around the largest one: a cube for Square, a ball for Circle.</source>
         <translation type="unfinished">围绕最大分量排布其他互不相连的分量时所用空间的形状：“正方形”为立方体，“圆形”为球体。</translation>
     </message>

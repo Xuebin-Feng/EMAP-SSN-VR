@@ -42,8 +42,8 @@ of them. Use git as above instead.
 > `git submodule update --init opt_vr`. The main program needs nothing from it.
 > Work done for those systems, such as ports, test rounds, bug reports and fixes,
 > treats `opt_vr` as out of scope: the main program's test runner skips the
-> `opt_vr` section off Windows, and VR behaviour there is not a fault to report
-> or fix.
+> `opt_vr_core` and `opt_vr_config` sections off Windows, and VR behaviour there
+> is not a fault to report or fix.
 
 Then install the VR client and the launcher shortcut:
 
@@ -236,18 +236,21 @@ against the project root, the parent EMAP-SSN checkout, exactly as the main
 program resolves its own, and every default folder is the main program's:
 `Input_Files` and its subfolders, `Embeddings` and `Analysis_Results`. The one
 exception is the cache folder, whose default is **`Cache_Files_VR`** beside
-`Cache_Files`; the saved configs, 3D layouts, exported settings and command
-history under `$cache_file$` follow it, so VR's stay apart from the desktop
-program's. Only the VR client build (`player/`, or a relative **VR Client
-Build** folder) resolves inside `opt_vr`.
+`Cache_Files`; the saved configs, 3D layouts, exported settings,
+`Database_Metadata` (`DATABASE_METADATA_DIR`) and command history under
+`$cache_file$` follow it, so VR's stay apart from the desktop program's. Only
+the VR client build (`player/`, or a relative **VR Client Build** folder)
+resolves inside `opt_vr`.
 
 `src/EMAPSSN_Config_VR.py` is a **copy of the main program's
 `src/EMAPSSN_Config.py`**, rebased onto the
 submodule. That is deliberate: reimplementing it by hand produced a window that
 merely resembled the original and kept turning out to be missing things. A copy
 is identical by construction, so every feature — saved-config profiles, network
-statistics, colour pickers, live field gating, input
-consistency checks — behaves exactly as it does in the main program.
+statistics, colour pickers, live field gating, the unified **`Use Top %` /
+`Use Score`** SSN edge-filter switch, physics defaults such as
+`RMSD_THRESHOLD = 0.0001`, and input consistency checks — behaves exactly as it
+does in the main program.
 
 Most of the differences are the VR client block on the Visual Effects tab, and
 every difference is deliberate:
@@ -262,7 +265,7 @@ every difference is deliberate:
 | a new cache goes through `src/Layout_Launcher_VR.py` | it generates the 3D cache, then opens the VR viewer; the shared generator's `--launch-viewer` would open the desktop one |
 | flat settings snapshot | `Settings_VR` reads flat keys, and the desktop document encoder would drop every VR-only one |
 | `layout_dimensions=3` forced | into cache identity and layout generation |
-| 3D wording in four tooltips | `TARGET_CACHE_FILE`, `UMAP_MODE`, `SAVED_LAYOUT_DIR` and `PACKING_GEOMETRY` describe the 3D caches and the cube or ball VR packs components into, where the source's describe 2D layouts and a flat outline |
+| 3D wording in four tooltips | `TARGET_CACHE_FILE`, `LAYOUT_METHOD`, `SAVED_LAYOUT_DIR` and `PACKING_GEOMETRY` describe the 3D caches and the cube or ball VR packs components into, where the source's describe 2D layouts and a flat outline |
 | VR client block on **Visual Effects** | host, port, distance scale, edge budget, client folder, **Quit with VR Client**; a client folder saved for the Unity client is migrated |
 | removed controls | see below |
 | window, terminal and error titles; icon | name the VR window, and give it the VR logo from `src/bin/logos`, falling back to the parent's Config logo |
@@ -306,12 +309,14 @@ Before a cache opens, the viewer checks it the way the desktop viewer does. It
 takes the cache's own analysis settings (alignment score, normalization, edge
 filter, the UMAP or PaCMAP settings and `BOX_SCALE`), so an edge filter in
 `viewer_settings_vr.json` does not override the cache's; the desktop viewer
-ignores one too and narrows an open cache with its edge-threshold slider. With
-no cache pinned, the settings' edge filter selects the cache, so to see another
-filter in VR, change it and use **Save & Run**. The viewer then hashes the files
-`NODE_FASTA_FILE` and `INPUT_HDF5` name, which must be the files the cache was
-built from, byte for byte, and requires the cache's nodes to match that network
-filtered by the FASTA. If a check fails, the viewer exits and names the cause,
+ignores one too and narrows an open cache with its edge-threshold slider. With no cache pinned, the settings' edge filter — chosen in VR Configuration
+with the **`Use Top %` / `Use Score`** switch (`SIMILARITY_THRESHOLD` or
+`TOP_EDGE_PERCENT`) — selects the cache, so to see another filter in VR, change
+it and use **Save & Run** (new physics simulations use the same defaults as
+desktop Config, including `RMSD_THRESHOLD = 0.0001`). The viewer then hashes the
+files `NODE_FASTA_FILE` and `INPUT_HDF5` name, which must be the files the cache
+was built from, byte for byte, and requires the cache's nodes to match that
+network filtered by the FASTA. If a check fails, the viewer exits and names the cause,
 such as an edited FASTA, a regenerated network or a missing file. A cache folder
 copied on its own therefore does not open: copy its FASTA and network with it
 and point the settings at them. As on the desktop, hashing both inputs takes a
@@ -391,14 +396,14 @@ override needs a reason that survives being said out loud:
 | `export` | Upstream pops the system file manager through `desktop.Desktop_App`, which reaches PySide6. Otherwise a verbatim copy — keep it diffable. |
 | `jobs` | The listing and the cancelling are upstream's built-in `Core_Commands` `jobs` command, run on this viewer's scheduler. What differs is its help, which upstream writes for a command queue, the Session card and windows this viewer has not. Deliberate (`OVERRIDE_REASON`). |
 | `help` | Upstream lists the desktop Viewer's commands and shows one by running that command's own `help`. This viewer's `help` describes its own commands (saying which ones VR replaces) and the terminal's `exit` and `quit`, without running any command. Deliberate (`OVERRIDE_REASON`). |
-| `meta` | The web spreadsheet UI. Upload, download and column deletion are the main program's `Metadata_Core` functions, called directly. One addition: `meta download <file> <expression>` takes a trailing selection expression, which `Metadata_Core.download_metadata` has always accepted and the desktop command does not expose. The expression runs to the end of the line, so it may contain spaces (`meta download long.csv {Length > 500} & #cluster_1#`). |
+| `meta` | The web spreadsheet UI. Upload, download and column deletion are the main program's `Metadata_Core` functions, called directly; desktop's `meta fetch` database-enrichment subcommand is absent in VR's `src/commands/meta.py`. One addition: `meta download <file> <expression>` takes a trailing selection expression, which `Metadata_Core.download_metadata` has always accepted and the desktop command does not expose. The expression runs to the end of the line, so it may contain spaces (`meta download long.csv {Length > 500} & #cluster_1#`). |
 
-Anything not on that list is served from `src/Core_Commands.py` (`undo`, `redo`, `reset`, `save`) or `src/commands/`, so it cannot drift.
+Anything not on that list is served from `src/Core_Commands.py` (`undo`, `redo`, `reset`, `save`) or `src/commands/`, so it cannot drift. In particular, shared `reset` supports `reset alpha` (`opacities`) and `reset selection` in VR (printing headset notes for transparency and selection), fails atomically on desktop-only `reset cutoff` (`threshold`) and `reset zoom` (`view`), and removes the legacy `<command> reset` shortcuts.
 
 Where a command is overridden only because upstream's module reaches a toolkit,
 the fix is to move the toolkit-free part somewhere both front ends can import
 rather than to copy it. `src/Metadata_Core.py` in the parent checkout is that:
-the metadata data model used to sit in `web_ui/meta_backend.py` behind a
+the metadata data model used to sit in `src/web_ui/meta/meta_backend.py` behind a
 module-level PySide6 import, so `meta` here could not upload, download or delete
 without duplicating some four hundred lines. `meta_backend` re-exports every
 name, so the desktop viewer is unchanged.
@@ -427,10 +432,21 @@ cd opt_vr
 ../.venv/Scripts/python.exe -m unittest discover -s tests -t .
 ```
 
+From the parent EMAP-SSN checkout, the main test runner exposes the suite as two
+Windows-only sections — `opt_vr_core` (viewer, commands, protocol, launchers)
+and `opt_vr_config` (in-process offscreen Qt VR Configuration GUI tests):
+
+```bash
+.venv/Scripts/python.exe tests/run_sections.py opt_vr_core opt_vr_config
+```
+
 These cover the settings layer (alias resolution, type coercion), `sys.path`
 precedence between `opt_vr` and `src`, the command package's override and
 fall-through behaviour, the shared `Command_Engine` API upstream commands call,
-the load-only cache consumer, and the launcher surface — that setup is
+the load-only cache consumer, the split VR Configuration GUI topic modules
+(`test_vr_config_cache_stats.py`, `test_vr_config_controls.py`,
+`test_vr_config_i18n_theme.py`, `test_vr_config_persistence.py`,
+`test_vr_config_window.py`), and the launcher surface — that setup is
 delegated rather than duplicated, that the startup handshake uses upstream's
 file names and exit codes, and that every entry point is guarded as
 Windows-only.
@@ -479,8 +495,9 @@ That contract carries nothing else, so a command whose change is not a colour,
 size, visibility or transform still succeeds but never reaches the headset:
 node shapes (`color` with a shape, `reset shapes`), node positions after the
 headset connects (`reset network`, undoing a layout change) and the selection
-(`select`). The client also draws every node opaque, so a change of a colour's
-alpha (`color` with `50%`, `cluster`'s translucent noise) is not shown either.
+(`select`, `reset selection`). The client also draws every node opaque, so a
+change of a colour's alpha (`color` with `50%`, `cluster`'s translucent noise,
+`reset alpha`) is not shown either.
 The terminal says so after such a command succeeds, for example
 `(Not shown in the headset: the selection.)` or
 `(Not shown in the headset: transparency.)`.

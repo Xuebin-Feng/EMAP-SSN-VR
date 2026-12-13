@@ -238,7 +238,7 @@ class HeadlessViewer:
         self.edges = None  # Full edge list retained for commands
         #: The edge threshold `hide single` applies (the desktop's slider).
         self.current_slider_threshold = _initial_edge_threshold()
-        #: Runs `label` and `logo` artifacts, as the desktop's scheduler does.
+        #: Runs `label`, `logo` and `identity` artifacts, as the desktop's scheduler does.
         self.background_job_scheduler = Background_Job_Scheduler_VR.BackgroundJobScheduler(
             say=_console_message
         )
@@ -1813,7 +1813,7 @@ def start_server(host=None, port=None):
     except KeyboardInterrupt:
         print("Server shutting down.")
     finally:
-        # Queued label/logo jobs are dropped and a running one is stopped, with the
+        # Queued label/logo/identity jobs are dropped and a running one is stopped, with the
         # file it had begun deleted, as the desktop does at exit (a moment's wait).
         viewer.background_job_scheduler.shutdown()
         # Terminate the VR app if we launched it
