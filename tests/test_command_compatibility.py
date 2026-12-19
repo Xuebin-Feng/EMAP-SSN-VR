@@ -660,6 +660,8 @@ class SharedCommandSmokeTests(unittest.TestCase):
         "select $sele$",
         "select bogus{expr",
         "hide P00001",
+        "unhide P00001",
+        "order P00001 back",
         "query P00001",
         "group",
         "offset",

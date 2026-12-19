@@ -340,6 +340,10 @@ class SessionRestoreTests(unittest.TestCase):
         viewer.group_labels[3].add("kinase")
         viewer.cluster_labels = np.array([1, 1, 2, 2, 2])
         viewer.last_cluster_params = ("mcl", 2.0, 5)
+        run_command(viewer, 'order "node_3" back "node_0" front')
+        expected_order = viewer.node_render_order.copy()
+        self.assertEqual(int(expected_order[0]), 3)
+        self.assertEqual(int(expected_order[-1]), 0)
         output = run_command(viewer, "save")
 
         saved = sorted(name for name in os.listdir(folder)
@@ -351,6 +355,7 @@ class SessionRestoreTests(unittest.TestCase):
         self.assertFalse(reopened.visible_mask[2])
         self.assertEqual(reopened.group_labels[3], {"kinase"})
         np.testing.assert_array_equal(reopened.cluster_labels, [1, 1, 2, 2, 2])
+        np.testing.assert_array_equal(reopened.node_render_order, expected_order)
         self.assertEqual(reopened.last_cluster_params, ("mcl", 2.0, 5))
 
     def test_a_fresh_cache_keeps_the_defaults(self):

@@ -174,6 +174,51 @@ class HidePacketTests(unittest.TestCase):
                 run_command(self.viewer, command)
                 self.assertEqual(len(drain(self.viewer)), 1)
 
+    def test_unhide_and_show_queue_visibility_and_noop_sends_nothing(self):
+        run_command(self.viewer, 'hide "P00001"|"P00002"')
+        drain(self.viewer)
+        self.assertIs(bool(self.viewer.visible_mask[1]), False)
+        self.assertIs(bool(self.viewer.visible_mask[2]), False)
+
+        # Partial unhide via `show <EXPR>` queues one packet restoring node 1 only.
+        output = run_command(self.viewer, 'show "P00001"')
+        self.assertIn("Unhidden 1 node", output)
+        packets = drain(self.viewer)
+        self.assertEqual(len(packets), 1)
+        self.assertIs(packets[0]["visible"][1], True)
+        self.assertIs(packets[0]["visible"][2], False)
+
+        # Already-visible expression sends nothing and pushes no undo step.
+        undo_before = len(self.viewer.undo_stack)
+        run_command(self.viewer, 'unhide "P00001"')
+        self.assertEqual(drain(self.viewer), [])
+        self.assertEqual(len(self.viewer.undo_stack), undo_before)
+
+        # `unhide` restores remaining hidden node in one packet; undo/redo work.
+        run_command(self.viewer, "unhide")
+        packets = drain(self.viewer)
+        self.assertEqual(len(packets), 1)
+        self.assertTrue(all(packets[0]["visible"]))
+
+        run_command(self.viewer, "undo")
+        packets = drain(self.viewer)
+        self.assertEqual(len(packets), 1)
+        self.assertIs(packets[0]["visible"][2], False)
+
+    def test_order_and_layer_update_render_order_and_undo_in_vr(self):
+        run_command(self.viewer, 'order "P00001" front "P00002" back')
+        self.assertEqual(int(self.viewer.node_render_order[0]), 2)
+        self.assertEqual(int(self.viewer.node_render_order[-1]), 1)
+
+        # `layer reset` restores internal index order and is undoable.
+        output = run_command(self.viewer, "layer reset")
+        self.assertIn("Reset successful: node order.", output)
+        self.assertEqual(self.viewer.node_render_order.tolist(), list(range(self.viewer.n_nodes)))
+
+        run_command(self.viewer, "undo")
+        self.assertEqual(int(self.viewer.node_render_order[0]), 2)
+        self.assertEqual(int(self.viewer.node_render_order[-1]), 1)
+
 
 class HideSingleTests(unittest.TestCase):
     """`hide single` on a cache without a similarity threshold."""
