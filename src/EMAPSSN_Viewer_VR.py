@@ -58,12 +58,15 @@ def _initial_node_rgba():
     NEIGHBOR_COLOR, the name the VR client reads.
     """
     import matplotlib.colors as mcolors
+    from desktop.Viewer_Colors import is_auto_color, resolve_viewer_color
 
     value = (
         getattr(cfg, 'INITIAL_NODE_COLOR', None)
         or getattr(cfg, 'NEIGHBOR_COLOR', None)
         or '#4488ff'
     )
+    if is_auto_color(value):
+        value = resolve_viewer_color("INITIAL_NODE_COLOR", value, dark=True)
     try:
         return mcolors.to_rgba(value)
     except (TypeError, ValueError):
@@ -405,16 +408,43 @@ class HeadlessViewer:
             self.embedding = None
 
     def get_global_settings(self):
+        from desktop.Viewer_Colors import resolve_viewer_color
+
         return {
              "nodeScale": float(getattr(cfg, 'NODE_SIZE', 10.0)),
              "edgeThickness": float(getattr(cfg, 'EDGE_WIDTH', 1.0)),
              "edgeAlpha": float(getattr(cfg, 'EDGE_ALPHA', 0.1)),
              "nodeBoundaryWidth": float(getattr(cfg, 'NODE_BOUNDARY_WIDTH', 0.5)),
-             "neighborColor": getattr(cfg, 'NEIGHBOR_COLOR', '#4488ff'),
-             "hoverColor": getattr(cfg, 'HOVER_COLOR', '#ffaa00'),
-             "connectedNodeColor": getattr(cfg, 'CONNECTED_NODE_COLOR', '#ff0000'),
-             "edgeColor": getattr(cfg, 'EDGE_COLOR', '#000000'),
-             "nodeBoundaryColor": getattr(cfg, 'NODE_BOUNDARY_COLOR', '#000000')
+             "neighborColor": resolve_viewer_color(
+                 "INITIAL_NODE_COLOR",
+                 getattr(cfg, 'NEIGHBOR_COLOR', None),
+                 dark=True,
+                 fallback='#4488ff',
+             ),
+             "hoverColor": resolve_viewer_color(
+                 "HOVER_COLOR",
+                 getattr(cfg, 'HOVER_COLOR', None),
+                 dark=True,
+                 fallback='#ffaa00',
+             ),
+             "connectedNodeColor": resolve_viewer_color(
+                 "CONNECTED_NODE_COLOR",
+                 getattr(cfg, 'CONNECTED_NODE_COLOR', None),
+                 dark=True,
+                 fallback='#ff0000',
+             ),
+             "edgeColor": resolve_viewer_color(
+                 "EDGE_COLOR",
+                 getattr(cfg, 'EDGE_COLOR', None),
+                 dark=True,
+                 fallback='#000000',
+             ),
+             "nodeBoundaryColor": resolve_viewer_color(
+                 "NODE_BOUNDARY_COLOR",
+                 getattr(cfg, 'NODE_BOUNDARY_COLOR', None),
+                 dark=True,
+                 fallback='#09090b',
+             ),
         }
 
     def get_transform_state(self):

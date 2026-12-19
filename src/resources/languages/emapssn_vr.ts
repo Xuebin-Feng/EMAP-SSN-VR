@@ -78,6 +78,26 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Can be specified as a standard color name or hex code (e.g. `grey`, `#333333`).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Serves as the default background color before custom cluster or metadata coloring is applied.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Provides high-contrast interactive visual feedback in the viewer.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lighter or neutral colors reduce edge dominance in dense network clusters.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Provides visual contrast to cleanly separate adjacent and overlapping nodes.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Shape of the volume that disconnected components are packed into around the largest one: a cube for Square, a ball for Circle.</source>
         <translation type="unfinished"></translation>
     </message>

@@ -263,7 +263,7 @@ INITIAL_NODE_COLOR = '#4488ff'
 HOVER_COLOR = '#ffaa00'
 CONNECTED_NODE_COLOR = '#ff0000'
 EDGE_COLOR = '#000000'
-NODE_BOUNDARY_COLOR = '#000000'
+NODE_BOUNDARY_COLOR = '#09090b'
 # Low Resource Mode, by category (desktop.Viewer_State.LOW_RESOURCE_DEFAULTS).
 FEWER_EDGES_WHILE_MOVING = False
 LOW_RESOURCE_ANIMATIONS = False
@@ -338,6 +338,7 @@ for _vr_key, _vr_value in VR_PROFILE_DEFAULTS.items():
 #: control for them would invite tuning something with no effect: nothing in
 #: the VR runtime reads any of these, and no shared command does either.
 UNUSED_IN_VR = frozenset({
+    "BACKGROUND_COLOR",   # 3D VR has its own headset skybox/world background
     "TEXT_SIZE",          # no HUD text is rendered in the headset
     "TEXT_COLOR",         # ditto
     # Low Resource Mode's categories and Show FPS: the desktop Viewer's
@@ -357,6 +358,13 @@ VR_VISUAL_PROFILE_DEFAULTS = {
         for key, value in VISUAL_PROFILE_DEFAULTS.items()
         if key not in UNUSED_IN_VR
     },
+    # VR renders in a fixed 3D space rather than a light/dark 2D canvas, so its
+    # default profile keeps explicit concrete colours.
+    "INITIAL_NODE_COLOR": "#4488ff",
+    "HOVER_COLOR": "#ffaa00",
+    "CONNECTED_NODE_COLOR": "#ff0000",
+    "EDGE_COLOR": "#000000",
+    "NODE_BOUNDARY_COLOR": "#09090b",
     **VR_PROFILE_DEFAULTS,
 }
 
@@ -797,7 +805,6 @@ if __name__ == "__main__":
         import Hardware_Acceleration as Hardware_Utils
 
     os.environ["QT_API"] = "pyside6"
-    os.environ["QT_MAC_WANTS_LIGHT_THEME"] = "1"
     from PySide6.QtWidgets import (
         QStackedWidget,
         QApplication, QMainWindow, QWidget, QVBoxLayout,
@@ -808,6 +815,7 @@ if __name__ == "__main__":
         QSizePolicy, QFrame, QScrollArea,
     )
     from desktop.Desktop_App import (
+        AppearanceButton,
         ResponsiveColumnsLayout,
         ResponsiveFieldLayout,
         ResponsiveFlowLayout,
@@ -817,14 +825,19 @@ if __name__ == "__main__":
         SteadyPopupComboBox,
         ToggleSwitch,
         add_combo_options,
-        clipped_button_text,
-        combo_value,
-        configure_qt_application_fonts,
-        fit_buttons_to_text,
+        apply_color_swatch,
         apply_saved_theme,
+        apply_window_titlebar_theme,
+        choose_appearance_mode,
         choose_high_contrast,
         choose_language,
         choose_theme_color,
+        clipped_button_text,
+        combo_value,
+        configure_qt_application_fonts,
+        configured_appearance_mode,
+        fit_buttons_to_text,
+        install_appearance_watcher,
         install_translations,
         installed_language,
         instance_handover_message,
@@ -835,9 +848,11 @@ if __name__ == "__main__":
         mark_name_item,
         open_color_picker,
         qt_monospace_font,
+        redraw_in_appearance_mode,
         redraw_in_high_contrast,
         redraw_in_language,
         redraw_in_theme_color,
+        resolved_dark_mode,
         VR_CONFIG_THEME_SETTING,
         HighContrastButton,
         ThemeColorButton,
@@ -855,6 +870,7 @@ if __name__ == "__main__":
         add_hint_icon,
         high_contrast,
         icon_button,
+        is_dark,
         prepare_tab_widget,
         set_role,
         status_color,
@@ -1681,8 +1697,18 @@ if __name__ == "__main__":
             self.theme_switch.color_chosen.connect(lambda color: choose_theme_color(self, color))
             self.contrast_switch = HighContrastButton()
             self.contrast_switch.high_contrast_chosen.connect(lambda on: choose_high_contrast(self, on))
+            self.appearance_switch = AppearanceButton(
+                mode=configured_appearance_mode(),
+                dark=is_dark(),
+            )
+            self.appearance_switch.appearance_changed.connect(
+                lambda mode: choose_appearance_mode(self, mode)
+            )
             self.right_layout.addLayout(language_selector_row(
-                self.language_selector, self.theme_switch, contrast_switch=self.contrast_switch))
+                self.language_selector, self.theme_switch,
+                contrast_switch=self.contrast_switch,
+                appearance_switch=self.appearance_switch,
+            ))
             
             self.main_split.addWidget(self.right_panel)
             self.main_split.setStretchFactor(0, 6) 
@@ -1760,6 +1786,8 @@ if __name__ == "__main__":
             self._cache_recheck_timer.timeout.connect(self._recheck_saved_caches_while_shown)
             self._cache_recheck_timer.start()
             self.setup_tips()
+            install_appearance_watcher(self, self._on_system_appearance_changed)
+            apply_window_titlebar_theme(self, is_dark())
 
         def _make_field_group(self, pairs, *, parent=None, name="", ratios=None, **options):
             group = parent if parent is not None else QWidget()
@@ -2098,15 +2126,22 @@ if __name__ == "__main__":
                     "NORM_MODE alignment_length is unavailable for local alignment scores"
                 ))
 
-            color_keys = {
-                "TEXT_COLOR", "INITIAL_NODE_COLOR", "HOVER_COLOR",
-                "CONNECTED_NODE_COLOR", "EDGE_COLOR", "NODE_BOUNDARY_COLOR",
-            }
-            for key in color_keys.intersection(normalized):
-                if not QColor(normalized[key]).isValid():
+            from desktop.Viewer_Colors import (
+                VIEWER_COLOR_SETTINGS,
+                is_auto_color,
+                normalize_color_setting,
+                supports_auto_color,
+            )
+            for key in set(VIEWER_COLOR_SETTINGS).intersection(normalized):
+                value = normalize_color_setting(normalized[key], key=key)
+                if supports_auto_color(key) and is_auto_color(value):
+                    normalized[key] = value
+                    continue
+                if not QColor(value).isValid():
                     raise ValueError(Message(
                         "invalid color value for {key}: {value}", key=key, value=normalized[key]
                     ))
+                normalized[key] = value
             return normalized
 
         def _custom_profile_data(self, tab_id):
@@ -2306,6 +2341,25 @@ if __name__ == "__main__":
                 return self
             carried = self.language_carry_over()
             return redraw_in_high_contrast(self, on, lambda: type(self)(carried=carried))
+
+        def switch_appearance_mode(self, mode):
+            """Redraw this window in appearance mode ("system", "light", or "dark"), keeping all it shows."""
+            normalized = str(mode).strip().lower()
+            if normalized == self.appearance_switch.mode() and resolved_dark_mode(normalized) == is_dark():
+                return self
+            carried = self.language_carry_over()
+            return redraw_in_appearance_mode(self, normalized, lambda: type(self)(carried=carried))
+
+        def _on_system_appearance_changed(self, dark):
+            """Follow live OS Light/Dark transitions when APPEARANCE_MODE is 'system'."""
+            if bool(dark) == is_dark():
+                return self
+            carried = self.language_carry_over()
+            if resolved_dark_mode("system") == bool(dark):
+                return redraw_in_appearance_mode(self, "system", lambda: type(self)(carried=carried))
+            return redraw_in_appearance_mode(
+                self, "dark" if dark else "light", lambda: type(self)(carried=carried)
+            )
 
         def show_statistics(self, report):
             """Show report, what run_statistics found, in the statistics panel, in the window's language.
@@ -4483,8 +4537,10 @@ if __name__ == "__main__":
                 "EDGE_COLOR": translate("Config", "Edge Color:"),
                 "NODE_BOUNDARY_COLOR": translate("Config", "Node Boundary Color:"),
             }
+            from desktop.Viewer_Colors import auto_color_pair
+
             color_keys = list(color_labels)
-            self.visual_defaults = VISUAL_PROFILE_DEFAULTS
+            self.visual_defaults = VR_VISUAL_PROFILE_DEFAULTS
 
             color_row_start = visual_row
 
@@ -4496,17 +4552,22 @@ if __name__ == "__main__":
                 h_layout.setContentsMargins(0, 0, 0, 0)
                 
                 val = globals().get(key, self.visual_defaults[key])
+                pair = auto_color_pair(key)
                 
+                from desktop.Viewer_Colors import is_auto_color as _is_auto_color
+
                 swatch = QLabel()
                 swatch.setFixedSize(20, 20)
-                swatch.setStyleSheet(SWATCH_STYLESHEET.format(color=val))
+                apply_color_swatch(swatch, val, auto_colors=pair, size=20)
+                if not _is_auto_color(val):
+                    swatch.setToolTip("")
                 
                 le = QLineEdit("" if val in [None, "None"] else str(val))
 
-                def update_color_swatch(value, color_swatch=swatch):
-                    color = QColor(str(value).strip())
-                    if color.isValid():
-                        color_swatch.setStyleSheet(SWATCH_STYLESHEET.format(color=color.name()))
+                def update_color_swatch(value, color_swatch=swatch, auto_pair=pair):
+                    apply_color_swatch(color_swatch, value, auto_colors=auto_pair, size=20)
+                    if not _is_auto_color(value):
+                        color_swatch.setToolTip("")
 
                 le.textChanged.connect(update_color_swatch)
                 
@@ -4515,7 +4576,7 @@ if __name__ == "__main__":
                 
                 def pick_color(checked, line_edit=le, button=btn):
                     # The field, and so its swatch, follows the picker at once.
-                    self.color_picker = open_color_picker(button, line_edit)
+                    self.color_picker = open_color_picker(button, line_edit, allow_auto=False)
                 
                 btn.clicked.connect(pick_color)
                 
@@ -5767,4 +5828,5 @@ if __name__ == "__main__":
             lambda active_window=window: show_window_in_front(active_window)
         )
     show_window_in_front(window)
+    apply_window_titlebar_theme(window, is_dark())
     sys.exit(app.exec())

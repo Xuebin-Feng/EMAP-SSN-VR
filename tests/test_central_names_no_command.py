@@ -115,7 +115,7 @@ def command_words_in(source, names):
 
 
 class CentralCodeNamesNoCommandTests(unittest.TestCase):
-    NAMES = {"jobs", "zoom", "run", "undo", "reset", "color"}
+    NAMES = {"jobs", "zoom", "run", "undo", "reset", "style"}
 
     def test_the_scanner_finds_each_way_of_naming_a_command(self):
         # Positive controls: without them a scanner that finds nothing would pass every file.
@@ -129,14 +129,14 @@ class CentralCodeNamesNoCommandTests(unittest.TestCase):
             "    '''jobs in a docstring'''\n"
             "    if name == 'zoom':\n"
             "        return ('jobs', 'undo')\n"
-            "    return {'reset': 1, 'color': 2, 'other': 3}\n"
+            "    return {'reset': 1, 'style': 2, 'other': 3}\n"
             "print('a jobs sentence')\n"
         )
         self.assertEqual(command_words_in(source, self.NAMES), collections.Counter({
             ("import", "zoom"): 1, ("import", "run"): 1, ("import", "undo"): 1,
             ("string", "zoom"): 1, ("string", "jobs"): 1, ("string", "undo"): 1,
-            ("string", "reset"): 1, ("string", "color"): 1,
-            ("table", "jobs, undo"): 1, ("table", "color, reset"): 1,
+            ("string", "reset"): 1, ("string", "style"): 1,
+            ("table", "jobs, undo"): 1, ("table", "reset, style"): 1,
         }))
 
     def test_the_names_are_read_from_both_command_folders(self):

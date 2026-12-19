@@ -287,14 +287,43 @@ class ResetTests(unittest.TestCase):
                 np.testing.assert_array_equal(viewer.current_colors, before)
                 self.assertEqual(viewer.undo_stack, [])
 
-    def test_legacy_command_reset_shortcuts_fail_without_changing_state(self):
+    def test_command_reset_shortcuts_restore_state_in_vr(self):
+        viewer = build_viewer()
+        viewer.current_colors[:] = [0.9, 0.1, 0.2, 0.4]
+        viewer.current_sizes[:] = 25.0
+        viewer.current_shapes[:] = "star"
+        output = run_command(viewer, "style reset color")
+        self.assertIn("Reset successful: colors.", output)
+        self.assertEqual(viewer.current_shapes[0], "star")
+        self.assertEqual(viewer.current_sizes[0], 25.0)
+
+        output = run_command(viewer, "style reset")
+        self.assertIn("Reset successful: styles.", output)
+        self.assertEqual(viewer.current_shapes[0], "disc")
+        self.assertEqual(viewer.current_sizes[0], cfg.NODE_SIZE)
+        np.testing.assert_allclose(viewer.current_colors[:, 3], np.ones(viewer.n_nodes))
+
+        viewer.visible_mask[0] = False
+        self.assertIn("Reset successful: hidden.", run_command(viewer, "hide reset"))
+        self.assertTrue(viewer.visible_mask[0])
+
+        viewer.group_labels[0].add("kinases")
+        self.assertIn("Reset successful: groups.", run_command(viewer, "group reset"))
+        self.assertEqual(viewer.group_labels[0], set())
+
+        viewer.cluster_labels = np.ones(viewer.n_nodes, dtype=int)
+        self.assertIn("Reset successful: clusters.", run_command(viewer, "cluster reset"))
+        self.assertIsNone(viewer.cluster_labels)
+
+        viewer.selected_indices = [0, 1]
+        self.assertIn("Reset successful: selection.", run_command(viewer, "select reset"))
+        self.assertEqual(viewer.selected_indices, [])
+
+    def test_unsupported_command_reset_shortcuts_fail_without_changing_state(self):
         for cmd, expected in (
-            ("color reset", "reset color"),
-            ("colour reset", "reset color"),
-            ("hide reset", "reset hide"),
-            ("group reset", "reset group"),
             ("label reset", "reset cluster"),
             ("cutoff reset", "not available in the VR viewer"),
+            ("zoom reset", "not available in the VR viewer"),
         ):
             with self.subTest(cmd=cmd):
                 viewer = build_viewer()
@@ -455,17 +484,17 @@ class HeadsetNoteTests(unittest.TestCase):
         self.assertNotIn("Not shown in the headset", output)
 
     def test_a_shape_the_headset_cannot_draw_is_noted_and_a_colour_is_not(self):
-        output = run_command(self.viewer, "color red #cluster_0#")
+        output = run_command(self.viewer, "style red #cluster_0#")
         self.assertIn("Applied: 5 nodes (red)", output)
         self.assertNotIn("Not shown in the headset", output)
 
-        output = run_command(self.viewer, "color #cluster_0# triangle")
+        output = run_command(self.viewer, "style #cluster_0# triangle")
         self.assertIn("Applied: 5 nodes (triangle_up)", output)
         self.assertTrue(output.rstrip().endswith(self.SHAPES), output)
 
         # The same shape again changes nothing.
         self.assertNotIn(
-            "Not shown in the headset", run_command(self.viewer, "color #cluster_0# triangle")
+            "Not shown in the headset", run_command(self.viewer, "style #cluster_0# triangle")
         )
 
     def test_reset_notes_only_the_targets_the_headset_cannot_show(self):
@@ -507,12 +536,12 @@ class HeadsetNoteTests(unittest.TestCase):
 
     def test_undo_and_redo_note_a_restored_shape(self):
         viewer = self.viewer
-        run_command(viewer, "color #cluster_0# star")
+        run_command(viewer, "style #cluster_0# star")
         self.assertTrue(run_command(viewer, "undo").rstrip().endswith(self.SHAPES))
         self.assertTrue(run_command(viewer, "redo").rstrip().endswith(self.SHAPES))
 
     def test_undoing_a_colour_change_restores_nothing_the_headset_lacks(self):
-        run_command(self.viewer, "color red #cluster_0#")
+        run_command(self.viewer, "style red #cluster_0#")
         self.assertNotIn("Not shown in the headset", run_command(self.viewer, "undo"))
         self.assertNotIn("Not shown in the headset", run_command(self.viewer, "redo"))
 
@@ -530,13 +559,14 @@ class HeadsetNoteTests(unittest.TestCase):
 
     def test_a_row_may_watch_only_part_of_an_attribute(self):
         # The third item of a row picks the part of the attribute that is watched.
+        self.viewer.current_colors[:, 2] = 1.0
         patched = (("current_colors", "the blue channel", lambda colors: colors[:, 2]),)
         with mock.patch.object(Command_Engine, "HEADSET_LIMITS", patched):
-            # The nodes start with a blue channel of 1, which this color keeps.
+            # The nodes have a blue channel of 1, which this color keeps.
             self.assertNotIn(
-                "Not shown in the headset", run_command(self.viewer, "color #00ffff #cluster_0#")
+                "Not shown in the headset", run_command(self.viewer, "style #00ffff #cluster_0#")
             )
-            output = run_command(self.viewer, "color #ff0000 #cluster_0#")
+            output = run_command(self.viewer, "style #ff0000 #cluster_0#")
         self.assertTrue(output.rstrip().endswith("(Not shown in the headset: the blue channel.)"), output)
 
     def test_headset_notes_takes_only_the_viewer(self):
@@ -547,12 +577,12 @@ class HeadsetNoteTests(unittest.TestCase):
         self.assertTrue(output.getvalue().rstrip().endswith(self.TRANSPARENCY), output.getvalue())
 
     def test_an_alpha_the_headset_does_not_show_is_noted_and_a_colour_is_not(self):
-        output = run_command(self.viewer, "color #cluster_0# <red,50%>")
+        output = run_command(self.viewer, "style #cluster_0# <red,50%>")
         self.assertIn("Applied: 5 nodes (red, 50%)", output)
         self.assertTrue(output.rstrip().endswith(self.TRANSPARENCY), output)
 
         # A colour alone leaves the alpha, translucent nodes included, where it was.
-        for command in ("color #cluster_0# blue", "color #cluster_0# <green>", "color #cluster_0# #112233"):
+        for command in ("style #cluster_0# blue", "style #cluster_0# <green>", "style #cluster_0# #112233"):
             with self.subTest(command=command):
                 output = run_command(self.viewer, command)
                 self.assertIn("Applied: 5 nodes", output)
@@ -560,14 +590,14 @@ class HeadsetNoteTests(unittest.TestCase):
         np.testing.assert_allclose(self.viewer.current_colors[:5, 3], 0.5)
 
         # The same alpha again changes nothing, and a node outside the target is untouched.
-        self.assertNotIn("Not shown in the headset", run_command(self.viewer, "color #cluster_0# 50%"))
-        self.assertNotIn("Not shown in the headset", run_command(self.viewer, "color #cluster_1# 100%"))
+        self.assertNotIn("Not shown in the headset", run_command(self.viewer, "style #cluster_0# 50%"))
+        self.assertNotIn("Not shown in the headset", run_command(self.viewer, "style #cluster_1# 100%"))
 
-        output = run_command(self.viewer, "color #cluster_0# 100%")
+        output = run_command(self.viewer, "style #cluster_0# 100%")
         self.assertTrue(output.rstrip().endswith(self.TRANSPARENCY), output)
 
     def test_an_alpha_and_a_shape_are_noted_together(self):
-        output = run_command(self.viewer, "color #cluster_0# <40%,star>")
+        output = run_command(self.viewer, "style #cluster_0# <40%,star>")
         self.assertEqual(output.count("Not shown in the headset"), 1)
         self.assertTrue(
             output.rstrip().endswith("(Not shown in the headset: node shapes and transparency.)"), output
@@ -575,24 +605,24 @@ class HeadsetNoteTests(unittest.TestCase):
 
     def test_an_alpha_in_an_eight_digit_hex_is_noted(self):
         self.assertTrue(
-            run_command(self.viewer, "color #cluster_0# #ff000080").rstrip().endswith(self.TRANSPARENCY)
+            run_command(self.viewer, "style #cluster_0# #ff000080").rstrip().endswith(self.TRANSPARENCY)
         )
 
     def test_a_refused_alpha_gets_no_note(self):
-        output = run_command(self.viewer, "color #cluster_0# <50%,20%>")
+        output = run_command(self.viewer, "style #cluster_0# <50%,20%>")
         self.assertIn("two items of one kind", output)
         self.assertNotIn("Not shown in the headset", output)
 
     def test_reset_notes_a_restored_alpha(self):
         viewer = self.viewer
-        run_command(viewer, "color #cluster_0# 30%")
+        run_command(viewer, "style #cluster_0# 30%")
         self.assertTrue(run_command(viewer, "reset colors").rstrip().endswith(self.TRANSPARENCY))
         np.testing.assert_array_equal(viewer.current_colors[:, 3], np.ones(viewer.n_nodes))
         self.assertNotIn("Not shown in the headset", run_command(viewer, "reset colors"))
 
     def test_undo_and_redo_note_a_restored_alpha(self):
         viewer = self.viewer
-        run_command(viewer, "color #cluster_0# 30%")
+        run_command(viewer, "style #cluster_0# 30%")
         self.assertTrue(run_command(viewer, "undo").rstrip().endswith(self.TRANSPARENCY))
         self.assertTrue(run_command(viewer, "redo").rstrip().endswith(self.TRANSPARENCY))
 
@@ -625,7 +655,7 @@ class HeadsetNoteTests(unittest.TestCase):
         self.assertTrue(output.rstrip().endswith(self.SELECTION), output)
 
     def test_a_command_that_changes_nothing_watched_gets_no_note(self):
-        for command in ("color #cluster_0# red", "hide #cluster_1#", "reset hide"):
+        for command in ("style #cluster_0# red", "hide #cluster_1#", "reset hide"):
             with self.subTest(command=command):
                 self.assertNotIn("Not shown in the headset", run_command(self.viewer, command))
 
@@ -641,10 +671,10 @@ class HeadsetNoteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             script = os.path.join(folder, "steps.txt")
             with open(script, "w", encoding="utf-8") as handle:
-                handle.write("select #cluster_0#\ncolor red #cluster_0#\nselect #cluster_1#\n")
+                handle.write("select #cluster_0#\nstyle red #cluster_0#\nselect #cluster_1#\n")
             output = run_command(self.viewer, f"run {script}")
         self.assertIn("Batch execution completed: 3 commands run.", output)
-        # color leaves nothing selected, so it changes the selection too.
+        # style leaves nothing selected, so it changes the selection too.
         self.assertEqual(output.count(self.SELECTION), 3)
 
     def test_a_command_run_outside_the_dispatcher_prints_no_note(self):

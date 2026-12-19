@@ -536,7 +536,7 @@ class CommandEngineAPITests(unittest.TestCase):
             settings.HEADER_LIST_DIR = folder
             try:
                 for command in (
-                    "color red $sele$",
+                    "style red $sele$",
                     "hide $sele$",
                     "spectrum $sele$ prop:Length",
                     "group $sele$ g1",
@@ -556,7 +556,7 @@ class CommandEngineAPITests(unittest.TestCase):
     def test_selection_token_targets_exactly_the_selection(self):
         viewer = build_viewer()
         viewer.selected_indices = [0, 1]
-        run_command(viewer, "color red $sele$")
+        run_command(viewer, "style red $sele$")
         red = np.all(
             np.isclose(viewer.current_colors[:, :3], [1.0, 0.0, 0.0]), axis=1
         )
@@ -641,11 +641,11 @@ class DesktopParityTests(unittest.TestCase):
             viewer.group_labels[index].add("kinase")
         return viewer
 
-    def test_color_accepts_the_desktop_syntax(self):
+    def test_style_accepts_the_desktop_syntax(self):
         """Trailing-x scale and shape names, not the old leading-x fork."""
         viewer = self._populated()
         run_command(viewer, "select #cluster_0#")
-        run_command(viewer, "color red 2x triangle")
+        run_command(viewer, "style red 2x triangle")
 
         red = np.flatnonzero(
             np.all(np.isclose(viewer.current_colors[:, :3], [1.0, 0.0, 0.0]), axis=1)
@@ -664,7 +664,7 @@ class DesktopParityTests(unittest.TestCase):
         viewer = self._populated()
         run_command(viewer, "select #cluster_0#")
         before = viewer.current_colors.copy()
-        run_command(viewer, "color triangle")
+        run_command(viewer, "style triangle")
 
         self.assertIn("triangle_up", set(viewer.current_shapes.tolist()))
         # A shape alone changes nothing a viewer can see.
@@ -684,7 +684,7 @@ class DesktopParityTests(unittest.TestCase):
         """Order is inert here but `save` writes it into the layout cache."""
         viewer = self._populated()
         run_command(viewer, "select #cluster_0#")
-        run_command(viewer, "color red")
+        run_command(viewer, "style red")
         self.assertEqual(
             viewer.node_render_order.tolist(),
             [5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4],

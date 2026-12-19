@@ -609,7 +609,7 @@ class LaunchTests(LaunchCase):
         self.assertEqual(Path(launch.monitor.args[2]), self.root / "opt_vr" / "src" / "bin" / "Desktop_Launcher_Monitor_VR.py")
         self.assertEqual(launch.monitor.args[3:6], ["--failure-report", "dialog", "vr"])
         self.assertEqual([launch.splash.details.kind_of(index) for index in range(4)], ["info"] * 4)
-        launch.splash.close_button.click()
+        launch.splash.title_close_button.click()
         self.assertEqual(self.codes, [0])
 
     def a_machine_that_cannot(self, exit_code):
@@ -657,9 +657,9 @@ class LaunchTests(LaunchCase):
         self.assertEqual(splash.status, "Ready")
         self.assertIn("ready_kept_open", launch.marks)
         self.assertNotIn("finished", launch.marks)
-        self.assertTrue(splash.close_button.isVisibleTo(splash))
+        self.assertTrue(splash.title_close_button.isVisibleTo(splash))
         self.assertTrue((launch.state_dir / "terminal.dismissed").is_file())  # the monitor knows the launcher is done
-        splash.close_button.click()
+        splash.title_close_button.click()
         self.assertEqual(self.codes, [0])
         self.assertIn("finished", launch.marks)
 
@@ -751,7 +751,7 @@ class LaunchTests(LaunchCase):
         self.assertIn("ValueError: the VR window broke", launch.splash.details.toPlainText())
         self.assertEqual(launch.splash.kind, "vr")
         self.assertIn("EMAP-SSN VR Configuration", launch.splash.error_title)  # it names the window the user clicked
-        launch.splash.close_button.click()
+        launch.splash.title_close_button.click()
         self.assertEqual(self.codes, [0])
 
 

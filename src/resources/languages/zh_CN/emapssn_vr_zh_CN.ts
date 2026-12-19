@@ -91,7 +91,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
 作为布局缓存，重新打开网络时无需重新计算布局。</translation>
     </message>
     <message>
-        <location line="+2478"/>
+        <location line="+2532"/>
         <source>Folder containing the VR client (`EMAP-SSN-VR.exe`). Relative paths start in opt_vr.</source>
         <extracomment>Layout dimensionality is fixed: the VR viewer has no 2D mode, exactly as the desktop viewer has no 3D one. Settings that belong to the Python/VR client bridge. The desktop program has no equivalent, so they are declared here rather than in the shared schema. Settings the desktop viewer draws but the VR client does not. Keeping a control for them would invite tuning something with no effect: nothing in the VR runtime reads any of these, and no shared command does either. The bridge settings sit on the Visual Effects tab, so they share its profile group rather than forming one of their own.</extracomment>
         <translation type="unfinished">存放 VR 客户端（`EMAP-SSN-VR.exe`）的文件夹。相对路径从 opt_vr 开始。</translation>
@@ -178,7 +178,32 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="unfinished">从缓存目录中选择预先计算的三维布局坐标缓存文件（`.h5`）。</translation>
     </message>
     <message>
-        <location line="+172"/>
+        <location line="+31"/>
+        <source>Can be specified as a standard color name or hex code (e.g. `grey`, `#333333`).</source>
+        <translation type="unfinished">可指定为标准颜色名称或十六进制代码（如 `grey`、`#333333`）。</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Serves as the default background color before custom cluster or metadata coloring is applied.</source>
+        <translation type="unfinished">在应用按簇或元数据的自定义着色之前作为默认颜色。</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Provides high-contrast interactive visual feedback in the viewer.</source>
+        <translation type="unfinished">在查看器中提供高对比度的交互视觉反馈。</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>Lighter or neutral colors reduce edge dominance in dense network clusters.</source>
+        <translation type="unfinished">较浅或中性的颜色可减弱边在密集簇中的视觉主导。</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Provides visual contrast to cleanly separate adjacent and overlapping nodes.</source>
+        <translation type="unfinished">提供视觉对比，清晰地区分相邻和重叠的节点。</translation>
+    </message>
+    <message>
+        <location line="+113"/>
         <source>Directory where calculated 3D layout coordinate files and network metadata (`.h5`) are saved and loaded.</source>
         <translation type="unfinished">保存和加载计算得到的三维布局坐标文件及网络元数据（`.h5`）的目录。</translation>
     </message>
@@ -222,7 +247,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="obsolete">使用 UMAP 流形学习直接根据序列距离计算三维坐标。</translation>
     </message>
     <message>
-        <location line="+2078"/>
+        <location line="+2085"/>
         <source>Quit with VR Client:</source>
         <translation type="unfinished">随 VR 客户端退出：</translation>
     </message>
@@ -270,7 +295,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
 <context>
     <name>Message</name>
     <message>
-        <location line="-4935"/>
+        <location line="-4996"/>
         <source>No VR client is installed in this folder (vr_client.json is missing or unreadable). Save &amp; Run downloads the pinned release into player/, as install_vr.bat does; or choose the folder that holds EMAP-SSN-VR.exe.</source>
         <extracomment>The taskbar identity of this window and its process, which is not the ID of any shortcut, as the main program&apos;s (desktop.Desktop_App.APP_USER_MODEL_IDS says why), and not Config&apos;s, so the two windows group apart. The launcher sets the same ID for its process (Desktop_Launcher_VR.VR_CONFIG_APP_USER_MODEL_ID); tests keep them in step. What EMAP-SSN.exe is asked for to start this window, and the batch file it falls back to (which takes no word). VR Config&apos;s own texts are in opt_vr&apos;s catalog, emapssn_vr; the texts it shares with the desktop Config come from the main catalog. The window and taskbar icon is opt_vr&apos;s own logo, the parent&apos;s Config logo with a VR headset. The parent&apos;s Config logo stands in if it is missing. The VR client connection tooltip. The viewer passes VR Client Host and Port to the client it launches, so the two ends always agree; the endpoint recorded in the build is only where a client started by hand dials. The notes are Messages: str() is English, and the window shows display_text().</extracomment>
         <translation type="unfinished">此文件夹中没有安装 VR 客户端（vr_client.json 不存在或无法读取）。“保存并运行”会像 install_vr.bat 一样把指定版本下载到 player/ 中；也可以选择存放 EMAP-SSN-VR.exe 的文件夹。</translation>

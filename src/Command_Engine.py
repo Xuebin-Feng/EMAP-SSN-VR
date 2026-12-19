@@ -103,6 +103,7 @@ show_status = _upstream.show_status
 # accepted `reset order` without restoring the render order, parsed only
 # #rrggbb[aa] colours (a named colour reset to grey) and returned no message.
 execute_reset = _upstream.execute_reset
+run_reset_shortcut = _upstream.run_reset_shortcut
 
 
 # =====================================================================

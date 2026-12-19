@@ -117,6 +117,35 @@ class ViewerDefaultsTests(unittest.TestCase):
         viewer = make_viewer()
         np.testing.assert_allclose(viewer.current_colors[0], [1.0, 0.0, 0.0, 1.0])
 
+    def test_auto_colours_resolve_cleanly_without_warning_for_vr(self):
+        from desktop.Viewer_Colors import AUTO_VIEWER_COLORS
+
+        SettingsPatch(
+            self,
+            INITIAL_NODE_COLOR="auto",
+            NEIGHBOR_COLOR="auto",
+            HOVER_COLOR="auto",
+            CONNECTED_NODE_COLOR="auto",
+            EDGE_COLOR="auto",
+            NODE_BOUNDARY_COLOR="#09090b",
+        )
+        viewer, output = quietly(
+            vr_viewer.HeadlessViewer, 4, [f"node_{i}" for i in range(4)], [f"node_{i}" for i in range(4)], None
+        )
+        self.assertNotIn("is not a colour", output)
+        import matplotlib.colors as mcolors
+        np.testing.assert_allclose(
+            viewer.current_colors[0],
+            mcolors.to_rgba(AUTO_VIEWER_COLORS["dark"]["INITIAL_NODE_COLOR"]),
+            atol=1e-5,
+        )
+        settings = viewer.get_global_settings()
+        self.assertEqual(settings["neighborColor"], AUTO_VIEWER_COLORS["dark"]["INITIAL_NODE_COLOR"])
+        self.assertEqual(settings["hoverColor"], AUTO_VIEWER_COLORS["dark"]["HOVER_COLOR"])
+        self.assertEqual(settings["connectedNodeColor"], AUTO_VIEWER_COLORS["dark"]["CONNECTED_NODE_COLOR"])
+        self.assertEqual(settings["edgeColor"], AUTO_VIEWER_COLORS["dark"]["EDGE_COLOR"])
+        self.assertEqual(settings["nodeBoundaryColor"], "#09090b")
+
     def test_the_saved_distance_scale_seeds_the_viewer(self):
         SettingsPatch(self, DISTANCE_SCALE=2.5)
         viewer = make_viewer()

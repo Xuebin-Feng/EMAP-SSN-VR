@@ -240,21 +240,26 @@ def _drain_deferred_deletes(app) -> None:
     app.processEvents()
 
 
-def _apply_theme_if_needed(app, color, high_contrast=False) -> None:
-    """Apply the Studio theme only when the active colour/contrast actually differs."""
+def _apply_theme_if_needed(app, color, high_contrast=False, dark=False) -> None:
+    """Apply the Studio theme only when the active colour/contrast/appearance actually differs."""
     global _APPLIED_THEME
     from desktop import Studio_Theme
 
-    want = (color, bool(high_contrast))
+    want = (color, bool(high_contrast), bool(dark))
     if (
         _APPLIED_THEME == want
         and Studio_Theme.theme_color() == want[0]
         and Studio_Theme.high_contrast() == want[1]
+        and Studio_Theme.is_dark() == want[2]
         and bool(app.styleSheet())
     ):
         return
-    Studio_Theme.apply_studio_theme(app, want[0], high_contrast=want[1])
-    _APPLIED_THEME = (Studio_Theme.theme_color(), Studio_Theme.high_contrast())
+    Studio_Theme.apply_studio_theme(app, want[0], high_contrast=want[1], dark=want[2])
+    _APPLIED_THEME = (
+        Studio_Theme.theme_color(),
+        Studio_Theme.high_contrast(),
+        Studio_Theme.is_dark(),
+    )
 
 
 @dataclass
@@ -332,10 +337,11 @@ def vr_config_session(project_root: str | None = None, pseudo_translation: bool 
     window = None
     namespace = None
 
-    def _startup_apply_theme(target_app, color=None, *, high_contrast=None):
+    def _startup_apply_theme(target_app, color=None, *, high_contrast=None, dark=None):
         want_color = Studio_Theme.theme_color() if color is None else color
         want_hc = Studio_Theme.high_contrast() if high_contrast is None else bool(high_contrast)
-        _apply_theme_if_needed(target_app, want_color, high_contrast=want_hc)
+        want_dark = Studio_Theme.is_dark() if dark is None else bool(dark)
+        _apply_theme_if_needed(target_app, want_color, high_contrast=want_hc, dark=want_dark)
 
     try:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -391,8 +397,12 @@ def vr_config_session(project_root: str | None = None, pseudo_translation: bool 
         # Reset process-wide Qt translation and theme state for the next test.
         if Desktop_App.installed_language() is not None:
             Desktop_App.install_translations(app, "en")
-        _APPLIED_THEME = (Studio_Theme.theme_color(), Studio_Theme.high_contrast())
-        _apply_theme_if_needed(app, Studio_Theme.DEFAULT_THEME_COLOR, high_contrast=False)
+        _APPLIED_THEME = (
+            Studio_Theme.theme_color(),
+            Studio_Theme.high_contrast(),
+            Studio_Theme.is_dark(),
+        )
+        _apply_theme_if_needed(app, Studio_Theme.DEFAULT_THEME_COLOR, high_contrast=False, dark=False)
         _drain_deferred_deletes(app)
 
         # Restore interpreter and process state before deleting throwaway dirs.
