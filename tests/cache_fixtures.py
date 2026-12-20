@@ -150,6 +150,24 @@ def publish_cache(
     if pacmap:
         recorded.update(LAYOUT_METHOD="pacmap", PACMAP_NEIGHBORS=pacmap_neighbors)
     parameters = json.dumps(recorded, sort_keys=True, separators=(",", ":"))
+    session_config = Cache_Manifest.build_session_config(
+        layout_dimensions=dimensions,
+        layout_method="pacmap" if pacmap else "umap",
+        umap_mode=umap_mode,
+        network_file=network,
+        network_sha256=manifest["compatibility"]["network_sha256"],
+        network_label=Cache_Manifest.network_name_label(network),
+        network_type=manifest.get("network_type", "alignment"),
+        score_kind=manifest.get("score_kind", Cache_Manifest.SCORE_KIND_EVALUE),
+        alignment_score="global",
+        normalization="alignment_length",
+        top_edge_percent=top_edge_percent,
+        similarity_threshold=similarity_threshold,
+        umap_neighbors=neighbours,
+        umap_min_dist=0.1,
+        pacmap_neighbors=pacmap_neighbors or 10,
+        node_count=len(headers),
+    )
     path = os.path.join(folder, "version_00.h5")
     with h5py.File(path, "w") as handle:
         handle.attrs["cache_manifest_id"] = manifest["manifest_id"]
@@ -157,7 +175,9 @@ def publish_cache(
         handle.attrs["layout_compatibility_id"] = hashlib.sha256(
             parameters.encode("utf-8")
         ).hexdigest()
-        handle.attrs["layout_dimensions"] = dimensions
+        Cache_Manifest.write_cache_session_config_attrs(
+            handle, session_config, layout_dimensions=dimensions
+        )
         handle.create_dataset(
             "headers",
             data=np.asarray(headers, dtype=object),

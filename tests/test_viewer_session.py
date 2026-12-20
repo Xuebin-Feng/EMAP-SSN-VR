@@ -383,5 +383,88 @@ class HelpTextTests(unittest.TestCase):
         self.assertIn("Run 'meta help' for its usage in this viewer.", output)
 
 
+class VrOverrideLoadingAndSaveTests(unittest.TestCase):
+    """VR viewer fast-path embedded edges, launch overrides, and save writing session_config_json."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.root, ignore_errors=True))
+        SettingsPatch(self, NODE_SIZE=10.0, CACHE_OVERRIDES=None)
+
+    def test_fast_path_and_override_loading_preserve_state_and_save_session_config(self):
+        import Cache_Manifest
+        import desktop.Viewer_State as viewer_state
+
+        cache = publish_cache(self.root, dimensions=3, similarity_threshold=0.45)
+        use_inputs(self, cache)
+        # Seed saved visual/annotation state + embedded connectivity/edge_scores on version_00.h5.
+        saved_colors = np.tile([0.1, 0.2, 0.9, 1.0], (len(cache.headers), 1)).astype(np.float32)
+        saved_order = np.array([4, 3, 2, 1, 0], dtype=np.int32)
+        saved_clusters = np.array([0, 0, 1, 1, -1], dtype=np.int32)
+        saved_groups = [["vrA"], [], [], ["vrB"], []]
+        embedded_edges = np.array([[2, 3], [2, 4], [3, 4], [1, 4]], dtype=np.int32)
+        embedded_scores = np.array([0.5, 0.6, 0.7, 0.5], dtype=np.float32)
+        with h5py.File(cache.path, "a") as hf:
+            orig_pos = hf["positions"][:].copy()
+            hf.create_dataset("colors", data=saved_colors)
+            hf.create_dataset("node_render_order", data=saved_order)
+            hf.create_dataset("cluster_labels", data=saved_clusters)
+            hf.create_dataset("group_labels", data=json.dumps(saved_groups))
+            hf.create_dataset("connectivity", data=embedded_edges)
+            hf.create_dataset("edge_scores", data=embedded_scores)
+            params = json.loads(hf.attrs["layout_compatibility_json"])
+            params["SPRING_K"] = 5.0
+            import hashlib
+            encoded = json.dumps(params, sort_keys=True, separators=(",", ":"))
+            hf.attrs["layout_compatibility_json"] = encoded
+            hf.attrs["layout_compatibility_id"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+        # 1. Fast path: unchanged settings read embedded edges without prepare_network.
+        with mock.patch.object(
+            viewer_state, "prepare_network", side_effect=AssertionError("VR fast path must not call prepare_network")
+        ):
+            fast_viewer, _ = quietly(vr_viewer.open_layout_session)
+        np.testing.assert_array_equal(fast_viewer.edges, embedded_edges)
+        np.testing.assert_allclose(fast_viewer.pos, orig_pos)
+
+        # 2. Override path: override threshold, score mode, normalization, offset, and SPRING_K!
+        use_inputs(self, cache)
+        SettingsPatch(self, CACHE_OVERRIDES={
+            "SIMILARITY_THRESHOLD": 0.65,
+            "ALIGNMENT_SCORE": "local",
+            "NORM_MODE": "shorter_sequence",
+            "ALIGNMENT_OFFSET": 5,
+            "SPRING_K": 14.0,
+        })
+        ov_viewer, _ = quietly(vr_viewer.open_layout_session)
+        np.testing.assert_allclose(ov_viewer.pos, orig_pos)
+        np.testing.assert_allclose(ov_viewer.current_colors, saved_colors)
+        np.testing.assert_array_equal(ov_viewer.node_render_order, saved_order)
+        np.testing.assert_array_equal(ov_viewer.cluster_labels, saved_clusters)
+        self.assertEqual(ov_viewer.group_labels, [set(g) for g in saved_groups])
+        self.assertEqual(ov_viewer.alignment_offset, 5)
+        self.assertEqual(cfg.ALIGNMENT_SCORE, "local")
+        self.assertEqual(cfg.NORM_MODE, "shorter_sequence")
+        self.assertEqual(cfg.SIMILARITY_THRESHOLD, 0.65)
+        # Fewer edges pass the stricter overridden threshold under shorter_sequence!
+        self.assertLess(len(ov_viewer.edges), len(embedded_edges))
+
+        # 3. `save` writes updated 3D session_config_json into the saved .h5 snapshot!
+        output = run_command(ov_viewer, "save overridden_vr.h5")
+        saved_path = os.path.join(cache.folder, "overridden_vr.h5")
+        self.assertTrue(os.path.isfile(saved_path), output)
+        sc = Cache_Manifest.read_cache_session_config(saved_path)
+        self.assertEqual(sc["layout_dimensions"], 3)
+        self.assertEqual(sc["alignment_score"], "local")
+        self.assertEqual(sc["normalization"], "shorter_sequence")
+        self.assertEqual(sc["similarity_threshold"], 0.65)
+        self.assertIsNone(sc["top_edge_percent"])
+        self.assertEqual(sc["alignment_offset"], 5)
+        self.assertEqual(sc["physics"]["SPRING_K"], 14.0)
+        self.assertTrue(sc["has_clusters"])
+        self.assertTrue(sc["has_groups"])
+        self.assertEqual(sc["edge_count"], len(ov_viewer.edges))
+
+
 if __name__ == "__main__":
     unittest.main()

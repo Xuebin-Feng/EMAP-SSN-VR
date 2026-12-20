@@ -109,10 +109,12 @@ class PaCMAPCacheTests(unittest.TestCase):
     def test_the_manifest_is_the_one_the_generator_writes(self):
         cache = publish_cache(self.root, pacmap_neighbors=4)
         with open(os.path.join(cache.folder, Cache_Manifest.MANIFEST_FILENAME), encoding="utf-8") as handle:
-            compatibility = json.load(handle)["compatibility"]
-        self.assertEqual(compatibility["layout_mode"], "pacmap_3d")
-        self.assertEqual(compatibility["edge_filter"], {"mode": "pacmap_neighbors", "value": 4})
-        self.assertEqual(compatibility["pacmap_revision"], Cache_Manifest.PACMAP_REVISION)
+            manifest = json.load(handle)
+        self.assertEqual(manifest["schema_version"], Cache_Manifest.WORKSPACE_MANIFEST_SCHEMA_VERSION)
+        self.assertEqual(manifest["compatibility"]["layout_mode"], "pacmap_3d")
+        session_cfg = Cache_Manifest.read_cache_session_config(cache.path)
+        self.assertEqual(session_cfg["layout_method"], "pacmap")
+        self.assertEqual(session_cfg["pacmap_neighbors"], 4)
 
     def test_provenance_that_names_another_method_is_refused(self):
         import h5py

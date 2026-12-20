@@ -4,7 +4,7 @@
 <context>
     <name>Config</name>
     <message>
-        <location filename="../../../EMAPSSN_Config_VR.py" line="+77"/>
+        <location filename="../../../EMAPSSN_Config_VR.py" line="+88"/>
         <source>EMAP-SSN VR Configuration</source>
         <extracomment>This window configures the VR front end, so it names itself accordingly rather than borrowing the desktop program&apos;s display names.</extracomment>
         <translation type="unfinished">EMAP-SSN VR 配置</translation>
@@ -91,9 +91,168 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
 作为布局缓存，重新打开网络时无需重新计算布局。</translation>
     </message>
     <message>
-        <location line="+2532"/>
-        <source>Folder containing the VR client (`EMAP-SSN-VR.exe`). Relative paths start in opt_vr.</source>
+        <source>Inputs &amp; Layout</source>
         <extracomment>Layout dimensionality is fixed: the VR viewer has no 2D mode, exactly as the desktop viewer has no 3D one. Settings that belong to the Python/VR client bridge. The desktop program has no equivalent, so they are declared here rather than in the shared schema. Settings the desktop viewer draws but the VR client does not. Keeping a control for them would invite tuning something with no effect: nothing in the VR runtime reads any of these, and no shared command does either. The bridge settings sit on the Visual Effects tab, so they share its profile group rather than forming one of their own.</extracomment>
+        <translation type="obsolete">输入与布局</translation>
+    </message>
+    <message>
+        <source>missing</source>
+        <translation type="obsolete">缺失</translation>
+    </message>
+    <message>
+        <location line="+1521"/>
+        <source>(Ref: {reference}{offset})</source>
+        <extracomment>Layout dimensionality is fixed: the VR viewer has no 2D mode, exactly as the desktop viewer has no 3D one. Settings that belong to the Python/VR client bridge. The desktop program has no equivalent, so they are declared here rather than in the shared schema. Settings the desktop viewer draws but the VR client does not. Keeping a control for them would invite tuning something with no effect: nothing in the VR runtime reads any of these, and no shared command does either. The bridge settings sit on the Visual Effects tab, so they share its profile group rather than forming one of their own.</extracomment>
+        <translation type="unfinished">（参考：{reference}{offset}）</translation>
+    </message>
+    <message>
+        <source>MSA:</source>
+        <translation type="obsolete">MSA：</translation>
+    </message>
+    <message>
+        <location line="+28"/>
+        <source>Embedding:</source>
+        <translation type="unfinished">嵌入：</translation>
+    </message>
+    <message>
+        <location line="+8"/>
+        <source>EFI alignment score</source>
+        <translation type="unfinished">EFI 比对得分</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Log10(E-Value)</source>
+        <translation type="unfinished">Log10(E-Value)</translation>
+    </message>
+    <message>
+        <source>(none)</source>
+        <translation type="obsolete">（无）</translation>
+    </message>
+    <message>
+        <source>Scoring:</source>
+        <translation type="obsolete">打分：</translation>
+    </message>
+    <message>
+        <location line="+30"/>
+        <source>Layout: {method} ({dims}D)</source>
+        <translation type="unfinished">布局：{method}（{dims}D）</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Min Occupancy {value}%</source>
+        <translation type="unfinished">最小占用率 {value}%</translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>Min Distance {value}</source>
+        <translation type="unfinished">最小距离 {value}</translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>Top {value}%</source>
+        <translation type="unfinished">前 {value}%</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Score ≥ {value}</source>
+        <translation type="unfinished">得分 ≥ {value}</translation>
+    </message>
+    <message>
+        <source>Filter:</source>
+        <translation type="obsolete">筛选：</translation>
+    </message>
+    <message>
+        <location line="+13"/>
+        <source>Spring {value}</source>
+        <translation type="unfinished">弹簧 {value}</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Repulsion {value}</source>
+        <translation type="unfinished">排斥 {value}</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Damping {value}</source>
+        <translation type="unfinished">阻尼 {value}</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Auto Step Size</source>
+        <translation type="unfinished">自动步长</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Step {value}</source>
+        <translation type="unfinished">步长 {value}</translation>
+    </message>
+    <message>
+        <location line="+19"/>
+        <source>Seed {value}</source>
+        <translation type="unfinished">种子 {value}</translation>
+    </message>
+    <message>
+        <source>Physics:</source>
+        <translation type="obsolete">物理：</translation>
+    </message>
+    <message>
+        <location line="+16"/>
+        <location line="+34"/>
+        <source>{count} nodes</source>
+        <translation type="unfinished">{count} 个节点</translation>
+    </message>
+    <message>
+        <location line="-28"/>
+        <location line="+34"/>
+        <source>{count} edges</source>
+        <translation type="unfinished">{count} 条边</translation>
+    </message>
+    <message>
+        <source>Clusters</source>
+        <translation type="obsolete">簇</translation>
+    </message>
+    <message>
+        <source>Groups</source>
+        <translation type="obsolete">分组</translation>
+    </message>
+    <message>
+        <source>Saved:</source>
+        <translation type="obsolete">已保存：</translation>
+    </message>
+    <message>
+        <source>Cache:</source>
+        <translation type="obsolete">缓存：</translation>
+    </message>
+    <message>
+        <location line="+8"/>
+        <source>No embedded session metadata.</source>
+        <translation type="unfinished">无内嵌会话元数据。</translation>
+    </message>
+    <message>
+        <source>Workspace folder: {folder}</source>
+        <translation type="obsolete">工作区文件夹：{folder}</translation>
+    </message>
+    <message>
+        <source>Path: {path}</source>
+        <translation type="obsolete">路径：{path}</translation>
+    </message>
+    <message>
+        <source>Cached layouts: {count}</source>
+        <translation type="obsolete">已缓存布局：{count}</translation>
+    </message>
+    <message>
+        <location line="+1211"/>
+        <source>Target folder: {folder} (not created yet)</source>
+        <translation type="unfinished">目标文件夹：{folder}（尚未创建）</translation>
+    </message>
+    <message>
+        <location line="+8"/>
+        <source>A new 3D workspace folder will be created when generating a layout.</source>
+        <translation type="unfinished">生成布局时将创建新的三维工作区文件夹。</translation>
+    </message>
+    <message>
+        <location line="+31"/>
+        <source>Folder containing the VR client (`EMAP-SSN-VR.exe`). Relative paths start in opt_vr.</source>
         <translation type="unfinished">存放 VR 客户端（`EMAP-SSN-VR.exe`）的文件夹。相对路径从 opt_vr 开始。</translation>
     </message>
     <message>
@@ -173,12 +332,114 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="unfinished">查看器及其命令控制台会继续运行，便于调试。</translation>
     </message>
     <message>
-        <location line="+143"/>
-        <source>Selects a pre-computed 3D layout coordinate cache file (`.h5`) from the cache directory.</source>
-        <translation type="unfinished">从缓存目录中选择预先计算的三维布局坐标缓存文件（`.h5`）。</translation>
+        <location line="+138"/>
+        <source>3D workspace cache folder for the selected sequence set, network, and layout method.</source>
+        <translation type="unfinished">所选序列集、网络和布局方法对应的三维工作区缓存文件夹。</translation>
     </message>
     <message>
-        <location line="+31"/>
+        <location line="+1"/>
+        <source>Highlighted in the theme color when the workspace folder exists; click to open it. Greyed out until a layout is generated.</source>
+        <translation type="unfinished">工作区文件夹存在时以主题色高亮显示，点击即可打开；在生成布局前呈灰显不可用状态。</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Selects a pre-computed 3D layout coordinate cache file (`.h5`) from the workspace cache folder.</source>
+        <translation type="unfinished">从工作区缓存文件夹中选择预先计算的三维布局坐标缓存文件（`.h5`）。</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Choosing an existing cache auto-fills the parameters below and on Simulation &amp; Physics; editing any parameter marks it with an override indicator.</source>
+        <translation type="unfinished">选择已有缓存会自动填充下方及“模拟与物理”选项卡中的参数；修改任意参数时，其旁会显示覆盖提示图标。</translation>
+    </message>
+    <message>
+        <location line="+1176"/>
+        <source>Compatible Folder: {folder}</source>
+        <translation type="unfinished">兼容文件夹：{folder}</translation>
+    </message>
+    <message>
+        <source>New Layout</source>
+        <translation type="obsolete">新建布局</translation>
+    </message>
+    <message>
+        <source>ON</source>
+        <translation type="obsolete">开启</translation>
+    </message>
+    <message>
+        <source>OFF</source>
+        <translation type="obsolete">关闭</translation>
+    </message>
+    <message>
+        <location line="-702"/>
+        <location line="+23"/>
+        <location line="+22"/>
+        <source>Overridden from cache (saved: {value})</source>
+        <translation type="unfinished">已覆盖缓存设置（已保存：{value}）</translation>
+    </message>
+    <message>
+        <location line="-31"/>
+        <source>Top Edge %: {value}%</source>
+        <translation type="unfinished">保留高分边 %：{value}%</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Similarity Threshold: {value}</source>
+        <translation type="unfinished">相似性阈值：{value}</translation>
+    </message>
+    <message>
+        <location line="+22"/>
+        <source>Step Size: {value}</source>
+        <translation type="unfinished">步长：{value}</translation>
+    </message>
+    <message>
+        <location line="+142"/>
+        <source>Open 3D Workspace Cache Folder
+Folder: {folder}
+Path: {path}
+Cached layouts: {count}</source>
+        <translation type="unfinished">打开三维工作区缓存文件夹
+文件夹：{folder}
+路径：{path}
+已缓存布局：{count}</translation>
+    </message>
+    <message>
+        <location line="+10"/>
+        <source>3D Workspace Cache Folder (not created yet)
+Folder: {folder}
+Path: {path}
+A new 3D workspace folder will be created when generating a layout.</source>
+        <translation type="unfinished">三维工作区缓存文件夹（尚未创建）
+文件夹：{folder}
+路径：{path}
+生成布局时将创建新的三维工作区文件夹。</translation>
+    </message>
+    <message>
+        <location line="+8"/>
+        <location line="+777"/>
+        <source>Open 3D Workspace Cache Folder</source>
+        <translation type="unfinished">打开三维工作区缓存文件夹</translation>
+    </message>
+    <message>
+        <source>Method:</source>
+        <translation type="obsolete">方法：</translation>
+    </message>
+    <message>
+        <source>Open Saved Layouts Folder</source>
+        <translation type="obsolete">打开已保存布局文件夹</translation>
+    </message>
+    <message>
+        <source>Inputs &amp;&amp; Layout</source>
+        <translation type="obsolete">输入与布局</translation>
+    </message>
+    <message>
+        <source>Layout settings can only be exported for New Layout.</source>
+        <translation type="obsolete">仅在选择“新建布局”时才能导出布局设置。</translation>
+    </message>
+    <message>
+        <source>Selects a pre-computed 3D layout coordinate cache file (`.h5`) from the cache directory.</source>
+        <translation type="obsolete">从缓存目录中选择预先计算的三维布局坐标缓存文件（`.h5`）。</translation>
+    </message>
+    <message>
+        <location line="-1421"/>
         <source>Can be specified as a standard color name or hex code (e.g. `grey`, `#333333`).</source>
         <translation type="unfinished">可指定为标准颜色名称或十六进制代码（如 `grey`、`#333333`）。</translation>
     </message>
@@ -247,7 +508,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="obsolete">使用 UMAP 流形学习直接根据序列距离计算三维坐标。</translation>
     </message>
     <message>
-        <location line="+2085"/>
+        <location line="+2709"/>
         <source>Quit with VR Client:</source>
         <translation type="unfinished">随 VR 客户端退出：</translation>
     </message>
@@ -295,7 +556,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
 <context>
     <name>Message</name>
     <message>
-        <location line="-4996"/>
+        <location line="-6074"/>
         <source>No VR client is installed in this folder (vr_client.json is missing or unreadable). Save &amp; Run downloads the pinned release into player/, as install_vr.bat does; or choose the folder that holds EMAP-SSN-VR.exe.</source>
         <extracomment>The taskbar identity of this window and its process, which is not the ID of any shortcut, as the main program&apos;s (desktop.Desktop_App.APP_USER_MODEL_IDS says why), and not Config&apos;s, so the two windows group apart. The launcher sets the same ID for its process (Desktop_Launcher_VR.VR_CONFIG_APP_USER_MODEL_ID); tests keep them in step. What EMAP-SSN.exe is asked for to start this window, and the batch file it falls back to (which takes no word). VR Config&apos;s own texts are in opt_vr&apos;s catalog, emapssn_vr; the texts it shares with the desktop Config come from the main catalog. The window and taskbar icon is opt_vr&apos;s own logo, the parent&apos;s Config logo with a VR headset. The parent&apos;s Config logo stands in if it is missing. The VR client connection tooltip. The viewer passes VR Client Host and Port to the client it launches, so the two ends always agree; the endpoint recorded in the build is only where a client started by hand dials. The notes are Messages: str() is English, and the window shows display_text().</extracomment>
         <translation type="unfinished">此文件夹中没有安装 VR 客户端（vr_client.json 不存在或无法读取）。“保存并运行”会像 install_vr.bat 一样把指定版本下载到 player/ 中；也可以选择存放 EMAP-SSN-VR.exe 的文件夹。</translation>

@@ -65,7 +65,18 @@ from desktop.Desktop_App import (
 from Layout_Cache_Generator import LayoutGenerationSettings
 import Player_Build_VR
 from desktop.Viewer_State import (
-    INPUT_PROFILE_DEFAULTS, VISUAL_PROFILE_DEFAULTS, PHYSICS_PROFILE_DEFAULTS, DIRECTORY_PROFILE_DEFAULTS, LEGACY_DEFAULT_DIRECTORY_PATHS, PROFILE_ENUM_VALUES, PROFILE_RANGES
+    CACHE_BOUND_INPUT_KEYS,
+    CACHE_BOUND_PHYSICS_KEYS,
+    INPUT_PROFILE_DEFAULTS,
+    VISUAL_PROFILE_DEFAULTS,
+    PHYSICS_PROFILE_DEFAULTS,
+    DIRECTORY_PROFILE_DEFAULTS,
+    LEGACY_DEFAULT_DIRECTORY_PATHS,
+    PROFILE_ENUM_VALUES,
+    PROFILE_RANGES,
+    compute_cache_overrides,
+    extract_viewer_overrides_payload,
+    session_config_to_viewer_settings,
 )
 # The desktop program's default folders, but VR's own cache folder,
 # Cache_Files_VR: its saved configs, 3D layouts and history stay apart.
@@ -378,25 +389,37 @@ TAB_PROFILE_SPECS = {
     "inputs_outputs": {
         "defaults": INPUT_PROFILE_DEFAULTS,
         "allow_default": False,
-    },
-    "visual_effects": {
-        "defaults": VR_VISUAL_PROFILE_DEFAULTS,
-        "allow_default": True,
+        "allow_profiles": False,
     },
     "simulation_physics": {
         "defaults": VR_PHYSICS_PROFILE_DEFAULTS,
         "allow_default": True,
+        "allow_profiles": True,
+    },
+    "visual_effects": {
+        "defaults": VR_VISUAL_PROFILE_DEFAULTS,
+        "allow_default": True,
+        "allow_profiles": True,
     },
     "directories": {
         "defaults": DIRECTORY_PROFILE_DEFAULTS,
         "allow_default": True,
+        "allow_profiles": True,
     },
 }
 
+PROFILE_TAB_IDS = ("simulation_physics", "visual_effects", "directories")
+
+# Tab indices: cache-bound tabs first (Tab 1 & Tab 2), environment/view tabs after (Tab 3 & Tab 4).
+INPUTS_TAB_INDEX = 0
+PHYSICS_TAB_INDEX = 1
+VISUALS_TAB_INDEX = 2
+DIRECTORIES_TAB_INDEX = 3
+
 PROFILE_TAB_DISPLAY_NAMES = {
-    "inputs_outputs": QT_TRANSLATE_NOOP("Config", "Inputs & Outputs"),
-    "visual_effects": QT_TRANSLATE_NOOP("Config", "Visual Effects"),
+    "inputs_outputs": QT_TRANSLATE_NOOP("Config", "Inputs & Layout"),
     "simulation_physics": QT_TRANSLATE_NOOP("Config", "Simulation & Physics"),
+    "visual_effects": QT_TRANSLATE_NOOP("Config", "Visual Effects"),
     "directories": QT_TRANSLATE_NOOP("Config", "Directories"),
 }
 
@@ -715,12 +738,16 @@ def _create_layout_settings_snapshot(settings_doc):
     return path
 
 
-def _create_viewer_settings_snapshot(settings):
+def _create_viewer_settings_snapshot(settings, *, overrides=None):
     """Write one private settings file for a single Viewer process."""
     from desktop.Viewer_State import DEFAULTS
     # This private VR snapshot uses the same flat mapping as the VR settings
     # file. The desktop encoder silently omits every VR-specific setting.
     settings = {**DEFAULTS, **VR_PROFILE_DEFAULTS, **settings}
+    if overrides:
+        settings["CACHE_OVERRIDES"] = dict(overrides)
+    elif not settings.get("CACHE_OVERRIDES"):
+        settings.pop("CACHE_OVERRIDES", None)
     descriptor, path = tempfile.mkstemp(prefix="ssn_viewer_", suffix=".json")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
@@ -874,6 +901,7 @@ if __name__ == "__main__":
         prepare_tab_widget,
         set_role,
         status_color,
+        studio_icon,
         theme_color,
     )
     from desktop.Tip_Panel import (
@@ -899,6 +927,7 @@ if __name__ == "__main__":
     from PySide6.QtGui import (
         QColor,
         QIcon,
+        QPainter,
     )
 
     def statistics_report_html(summary, headings, rows):
@@ -1475,6 +1504,335 @@ if __name__ == "__main__":
                     return
             super().mousePressEvent(event)
 
+    class OverrideBadge(QLabel):
+        """Compact amber triangle-alert (!) indicator shown beside cache-overridden fields."""
+
+        def __init__(self, key, size=16, parent=None):
+            super().__init__(parent)
+            self.override_key = key
+            self._icon_size = size
+            self._icon = None
+            self.setObjectName(f"overrideBadge_{key}")
+            self.setProperty("overrideKey", key)
+            self.setFixedSize(size + 2, size + 2)
+            self.setVisible(False)
+            self.refresh_theme()
+
+        def refresh_theme(self):
+            self._icon = studio_icon(
+                "triangle-alert", status_color("warning"), TOKENS["text_disabled"]
+            )
+            self.update()
+
+        def set_override(self, active, tooltip=""):
+            self._active = bool(active)
+            self.setToolTip(tooltip if active else "")
+            self.setAccessibleName(tooltip if active else "")
+            self.setVisible(self._active)
+            self.update()
+
+        @property
+        def active(self):
+            return bool(getattr(self, "_active", False))
+
+        def paintEvent(self, event):
+            if self._icon is None:
+                return
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
+            self._icon.paint(
+                painter, self.rect().adjusted(1, 1, -1, -1), Qt.AlignmentFlag.AlignCenter, mode
+            )
+            painter.end()
+
+    def _format_cache_timestamp(iso_text):
+        """Format an ISO-8601 UTC timestamp compactly for the Cache Preview card."""
+        if not isinstance(iso_text, str):
+            return ""
+        text = iso_text.strip()
+        if not text:
+            return ""
+        if "T" in text:
+            date_part, time_part = text.split("T", 1)
+            time_part = time_part.rstrip("Z").split(".", 1)[0]
+            if len(time_part) >= 5:
+                time_part = time_part[:5]
+            return f"{date_part} {time_part} UTC"
+        return text
+
+    def cache_preview_html(info):
+        """Render one inspected layout cache dict as a Studio-Theme HTML summary table."""
+        muted = TOKENS["text_muted"]
+        soft = TOKENS["text_soft"]
+        subtle = TOKENS["text_subtle"]
+        ok_color = status_color("success")
+        warn_color = status_color("warning")
+
+        def row_html(label, value_html):
+            return (
+                "<tr>"
+                f'<td valign="top" style="padding: 1px 10px 1px 0px; white-space: nowrap; '
+                f'font-weight: 600; color: {muted};">{html.escape(label)}</td>'
+                f'<td valign="top" width="100%" style="padding: 1px 0px; color: {soft};">'
+                f"{value_html}</td>"
+                "</tr>"
+            )
+
+        none_html = f'<span style="color: {subtle};">{html.escape(translate("Config", "(none)"))}</span>'
+        missing_word = translate("Config", "missing")
+        session_config = info.get("session_config") if isinstance(info, dict) else None
+        rows = []
+
+        if isinstance(session_config, dict):
+            # 1. MSA (+ status badge + Reference ID / Offset)
+            msa_raw = str(session_config.get("msa_file") or "").strip()
+            if msa_raw:
+                msa_name = os.path.basename(msa_raw) or msa_raw
+                msa_parts = [html.escape(wrappable(msa_name))]
+                if info.get("msa_exists") is True:
+                    msa_parts.append(
+                        f'<span style="color: {ok_color}; font-weight: 600;">&#x2713;</span>'
+                    )
+                elif info.get("msa_exists") is False:
+                    msa_parts.append(
+                        f'<span style="color: {warn_color}; font-weight: 600;">'
+                        f"&#x26A0; ({html.escape(missing_word)})</span>"
+                    )
+                ref_id = str(session_config.get("alignment_reference_id") or "").strip()
+                try:
+                    offset = int(session_config.get("alignment_offset", 0) or 0)
+                except (TypeError, ValueError):
+                    offset = 0
+                if ref_id:
+                    off_str = f" {'+' if offset > 0 else ''}{offset}" if offset != 0 else ""
+                    ref_tag = translate("Config", "(Ref: {reference}{offset})").format(
+                        reference=ref_id, offset=off_str
+                    )
+                    msa_parts.append(
+                        f'<span style="color: {muted};">{html.escape(wrappable(ref_tag))}</span>'
+                    )
+                msa_html = " ".join(msa_parts)
+            else:
+                msa_html = none_html
+            rows.append(row_html(translate("Config", "MSA:"), msa_html))
+
+            # 2. Embedding (+ status badge or (none))
+            embed_raw = str(session_config.get("embedding_file") or "").strip()
+            if embed_raw:
+                embed_name = os.path.basename(embed_raw) or embed_raw
+                embed_parts = [html.escape(wrappable(embed_name))]
+                if info.get("embedding_exists") is True:
+                    embed_parts.append(
+                        f'<span style="color: {ok_color}; font-weight: 600;">&#x2713;</span>'
+                    )
+                elif info.get("embedding_exists") is False:
+                    embed_parts.append(
+                        f'<span style="color: {warn_color}; font-weight: 600;">'
+                        f"&#x26A0; ({html.escape(missing_word)})</span>"
+                    )
+                embed_html = " ".join(embed_parts)
+            else:
+                embed_html = none_html
+            rows.append(row_html(translate("Config", "Embedding:"), embed_html))
+
+            # 3. Scoring
+            network_type = str(session_config.get("network_type") or "alignment").strip().lower()
+            if network_type == "blast":
+                net_label = str(session_config.get("network_label") or "BLAST").strip() or "BLAST"
+                score_kind = session_config.get("score_kind")
+                kind_text = (
+                    translate("Config", "EFI alignment score")
+                    if score_kind == cache_manifest.SCORE_KIND_EFI
+                    else translate("Config", "Log10(E-Value)")
+                )
+                scoring_text = f"{net_label} · {kind_text}"
+            else:
+                score_raw = str(session_config.get("alignment_score") or "").strip().lower()
+                score_names = {
+                    "global": translate("Config", "global (Needleman-Wunsch)", "alignment score mode"),
+                    "local": translate("Config", "local (Smith-Waterman)", "alignment score mode"),
+                }
+                norm_raw = str(session_config.get("normalization") or "").strip().lower()
+                norm_names = normalization_names()
+                score_parts = [
+                    part
+                    for part in (
+                        score_names.get(score_raw, score_raw),
+                        norm_names.get(norm_raw, norm_raw),
+                    )
+                    if part
+                ]
+                scoring_text = " · ".join(score_parts) if score_parts else translate("Config", "(none)")
+            rows.append(row_html(translate("Config", "Scoring:"), html.escape(wrappable(scoring_text))))
+
+            # 4. Filter & Layout
+            method = str(session_config.get("layout_method") or "ssn").strip().lower()
+            dims = (
+                info.get("layout_dimensions")
+                or session_config.get("layout_dimensions")
+                or LAYOUT_DIMENSIONS
+            )
+            method_label = layout_method_names().get(method, method.upper())
+            layout_tag = translate("Config", "Layout: {method} ({dims}D)").format(
+                method=method_label, dims=int(dims)
+            )
+            occ = session_config.get("min_occupancy_percent")
+            occ_text = (
+                translate("Config", "Min Occupancy {value}%").format(value=f"{float(occ):g}")
+                if occ is not None and not isinstance(occ, bool)
+                else ""
+            )
+            if method == "umap":
+                k = int(session_config.get("umap_neighbors", INPUT_PROFILE_DEFAULTS["UMAP_NEIGHBORS"]))
+                md = float(session_config.get("umap_min_dist", INPUT_PROFILE_DEFAULTS["UMAP_MIN_DIST"]))
+                filter_parts = [
+                    f"k={k}",
+                    translate("Config", "Min Distance {value}").format(value=f"{md:g}"),
+                    occ_text,
+                    layout_tag,
+                ]
+            elif method == "pacmap":
+                k = int(
+                    session_config.get("pacmap_neighbors", INPUT_PROFILE_DEFAULTS["PACMAP_NEIGHBORS"])
+                )
+                filter_parts = [f"k={k}", occ_text, layout_tag]
+            else:
+                top_pct = session_config.get("top_edge_percent")
+                threshold = session_config.get("similarity_threshold")
+                edge_text = ""
+                if top_pct is not None and not isinstance(top_pct, bool):
+                    edge_text = translate("Config", "Top {value}%").format(value=f"{float(top_pct):g}")
+                elif threshold is not None and not isinstance(threshold, bool):
+                    edge_text = translate("Config", "Score ≥ {value}").format(
+                        value=f"{float(threshold):g}"
+                    )
+                filter_parts = [edge_text, occ_text, layout_tag]
+            filter_text = " · ".join(part for part in filter_parts if part)
+            rows.append(row_html(translate("Config", "Filter:"), html.escape(wrappable(filter_text))))
+
+            # 5. Compact Physics summary (SSN only)
+            physics = session_config.get("physics")
+            if method == "ssn" and isinstance(physics, dict):
+                phys_parts = []
+                if physics.get("SPRING_K") is not None:
+                    phys_parts.append(
+                        translate("Config", "Spring {value}").format(
+                            value=f"{float(physics['SPRING_K']):g}"
+                        )
+                    )
+                if physics.get("COULOMB_K") is not None:
+                    phys_parts.append(
+                        translate("Config", "Repulsion {value}").format(
+                            value=f"{float(physics['COULOMB_K']):g}"
+                        )
+                    )
+                if physics.get("DAMPING") is not None:
+                    phys_parts.append(
+                        translate("Config", "Damping {value}").format(
+                            value=f"{float(physics['DAMPING']):g}"
+                        )
+                    )
+                if physics.get("AUTO_DT"):
+                    phys_parts.append(translate("Config", "Auto Step Size"))
+                elif physics.get("DT") is not None:
+                    phys_parts.append(
+                        translate("Config", "Step {value}").format(
+                            value=f"{float(physics['DT']):g}"
+                        )
+                    )
+                geom = physics.get("PACKING_GEOMETRY")
+                if geom:
+                    geom_names = {
+                        "square": translate("Config", "Square", "packing geometry"),
+                        "circle": translate("Config", "Circle", "packing geometry"),
+                    }
+                    geom_label = geom_names.get(str(geom).strip().lower(), str(geom))
+                    if physics.get("PACKING_GRID_SIZE") is not None:
+                        phys_parts.append(
+                            f"{geom_label} ({float(physics['PACKING_GRID_SIZE']):g})"
+                        )
+                    else:
+                        phys_parts.append(geom_label)
+                if physics.get("LAYOUT_SEED") is not None:
+                    phys_parts.append(
+                        translate("Config", "Seed {value}").format(
+                            value=int(physics["LAYOUT_SEED"])
+                        )
+                    )
+                if phys_parts:
+                    rows.append(
+                        row_html(
+                            translate("Config", "Physics:"),
+                            html.escape(wrappable(" · ".join(phys_parts))),
+                        )
+                    )
+
+            # 6. Saved counts / flags / timestamp
+            saved_parts = []
+            if info.get("node_count") is not None:
+                saved_parts.append(
+                    translate("Config", "{count} nodes").format(
+                        count=f"{int(info['node_count']):,}"
+                    )
+                )
+            if info.get("edge_count") is not None:
+                saved_parts.append(
+                    translate("Config", "{count} edges").format(
+                        count=f"{int(info['edge_count']):,}"
+                    )
+                )
+            if info.get("has_clusters"):
+                saved_parts.append(translate("Config", "Clusters"))
+            if info.get("has_groups"):
+                saved_parts.append(translate("Config", "Groups"))
+            ts_text = _format_cache_timestamp(
+                session_config.get("saved_at_utc") or info.get("modified_utc") or ""
+            )
+            if ts_text:
+                saved_parts.append(ts_text)
+            if saved_parts:
+                rows.append(
+                    row_html(
+                        translate("Config", "Saved:"),
+                        html.escape(wrappable(" · ".join(saved_parts))),
+                    )
+                )
+        else:
+            filename = (info or {}).get("filename", "")
+            if filename:
+                rows.append(row_html(translate("Config", "Cache:"), html.escape(wrappable(filename))))
+            saved_parts = []
+            if isinstance(info, dict):
+                if info.get("node_count") is not None:
+                    saved_parts.append(
+                        translate("Config", "{count} nodes").format(
+                            count=f"{int(info['node_count']):,}"
+                        )
+                    )
+                if info.get("edge_count") is not None:
+                    saved_parts.append(
+                        translate("Config", "{count} edges").format(
+                            count=f"{int(info['edge_count']):,}"
+                        )
+                    )
+                ts_text = _format_cache_timestamp(info.get("modified_utc") or "")
+                if ts_text:
+                    saved_parts.append(ts_text)
+            if not saved_parts:
+                saved_parts.append(translate("Config", "No embedded session metadata."))
+            rows.append(
+                row_html(
+                    translate("Config", "Saved:"),
+                    html.escape(wrappable(" · ".join(saved_parts))),
+                )
+            )
+
+        return (
+            '<table width="100%" cellspacing="0" cellpadding="0" style="margin: 0px;">'
+            f"{''.join(rows)}</table>"
+        )
+
     class CacheHashWorker(QThread):
         completed = Signal(int, object, object, str)
 
@@ -1718,6 +2076,7 @@ if __name__ == "__main__":
             self.inputs = {}
             self.labels = {} 
             self.color_swatches = {} 
+            self.override_badges = {}
             self.profile_selectors = {}
             self.profile_name_inputs = {}
             self.profile_folder_buttons = {}
@@ -1726,6 +2085,9 @@ if __name__ == "__main__":
             self.profile_content_widgets = {}
             self._profile_previous_selection = {}
             self._profile_loading = False
+            self._applying_cache_config = False
+            self._suppress_cache_autofill = False
+            self._restoring_carried = False
             self._initializing_profiles = True
             self._custom_settings = (
                 dict(carried["custom_settings"]) if carried else self._read_custom_settings()
@@ -1748,6 +2110,16 @@ if __name__ == "__main__":
             self._scoring_hidden_by_blast = None
             self._statistics = None  # what the statistics report shows (show_statistics)
             self.current_cache_folder = None
+            self._workspace_folder_exists = False
+            self._workspace_status_text = ""
+            self._workspace_status_kind = "subtle"
+            self._workspace_error_text = ""
+            self._workspace_cache_count = 0
+            self._workspace_cache_infos = {}
+            self._active_workspace_key = None
+            self._active_cache_info = None
+            self._active_cache_session_config = None
+            self._refreshing_theme_widgets = False
             # What the shown cache search looked at and found (_apply_cache_discovery);
             # None while no search result is shown.
             self._saved_cache_look = None
@@ -1755,8 +2127,8 @@ if __name__ == "__main__":
             self._label_column = []
 
             self.create_inputs_tab()
-            self.create_visuals_tab()
             self.create_physics_tab()
+            self.create_visuals_tab()
             self.create_directories_tab()
 
             self._align_label_column()
@@ -1770,13 +2142,7 @@ if __name__ == "__main__":
             
             self.cb_fasta.currentTextChanged.connect(self.update_live_validators)
             self.cb_hdf5.currentTextChanged.connect(self.update_live_validators)
-            self.cb_score_mode.currentTextChanged.connect(self.update_live_validators)
-            self.cb_norm_mode.currentTextChanged.connect(self.update_live_validators)
-            self.line_ref.textChanged.connect(self._update_reference_controls)
-            self.spin_thresh.valueChanged.connect(self.update_live_validators)
-            self.spin_top.valueChanged.connect(self.update_live_validators)
-            self.cb_msa.currentTextChanged.connect(self.update_live_validators)
-            self.cb_embed.currentTextChanged.connect(self.update_live_validators)
+            self._connect_cache_bound_signals()
             
             self.update_live_validators()
             # A cache published later, by a Layout Generator this window
@@ -2222,17 +2588,24 @@ if __name__ == "__main__":
                 # Describe the client once every profile value is in place,
                 # so the note names the loaded folder and endpoint together.
                 self._refresh_bridge_endpoint_note()
-            if hasattr(self, "update_live_validators"):
-                self.update_live_validators()
+            if hasattr(self, "update_live_validators") and not getattr(self, "_restoring_carried", False):
+                if tab_id == "simulation_physics":
+                    self._refresh_override_indicators()
+                else:
+                    self.update_live_validators()
 
         def _set_profile_content_enabled(self, tab_id, enabled):
             # A locked profile's fields look disabled through the theme's :disabled rules.
+            if tab_id not in self.profile_content_widgets:
+                return
             content = self.profile_content_widgets[tab_id]
             roots = list(content) if isinstance(content, (list, tuple)) else [content]
             for root in roots:
                 root.setEnabled(enabled)
 
         def _set_new_profile_field_visible(self, tab_id, visible):
+            if tab_id not in self.profile_name_inputs:
+                return
             name_input = self.profile_name_inputs[tab_id]
             name_input.setVisible(visible)
             if visible:
@@ -2241,6 +2614,8 @@ if __name__ == "__main__":
                 name_input.clear()
 
         def _set_profile_selection(self, tab_id, value):
+            if tab_id not in self.profile_selectors:
+                return
             selector = self.profile_selectors[tab_id]
             selector.blockSignals(True)
             try:
@@ -2287,17 +2662,18 @@ if __name__ == "__main__":
 
         def _load_all_custom_profiles(self):
             for tab_id in (
-                "directories", "inputs_outputs", "visual_effects", "simulation_physics"
+                "directories", "inputs_outputs", "simulation_physics", "visual_effects"
             ):
-                self._set_profile_selection(tab_id, "(custom)")
-                self._profile_previous_selection[tab_id] = "(custom)"
-                self._set_new_profile_field_visible(tab_id, False)
+                if tab_id in self.profile_selectors:
+                    self._set_profile_selection(tab_id, "(custom)")
+                    self._profile_previous_selection[tab_id] = "(custom)"
+                    self._set_new_profile_field_visible(tab_id, False)
                 self._apply_profile_data(tab_id, self._custom_profile_data(tab_id))
 
         def _saved_config_directory_committed(self):
             if self._initializing_profiles or self._profile_loading:
                 return
-            for tab_id in TAB_PROFILE_SPECS:
+            for tab_id in PROFILE_TAB_IDS:
                 self._set_profile_selection(tab_id, "(custom)")
                 self._profile_previous_selection[tab_id] = "(custom)"
                 self._set_new_profile_field_visible(tab_id, False)
@@ -2389,10 +2765,11 @@ if __name__ == "__main__":
                 },
                 "profiles": {
                     tab_id: (combo_value(self.profile_selectors[tab_id]), self.profile_name_inputs[tab_id].text())
-                    for tab_id in TAB_PROFILE_SPECS
+                    for tab_id in PROFILE_TAB_IDS
+                    if tab_id in self.profile_selectors
                 },
                 "edge_filter_mode": self._edge_filter_mode,
-                "cache_choice": self._current_cache_choice(),
+                "cache_choice": {**self._current_cache_choice(), "preserve_edits": True},
                 # Its figures, not its text, so it comes back in the new language.
                 "statistics": self._statistics,
             }
@@ -2420,26 +2797,34 @@ if __name__ == "__main__":
         def _restore_carried(self, carried):
             """Show what language_carry_over kept, in place of the saved custom profile."""
             values = carried["values"]
-            # Named profiles come from the saved-config folder, itself perhaps unsaved.
-            self.inputs["SAVED_CONFIG_DIR"].setText(values["SAVED_CONFIG_DIR"])
-            for tab_id in TAB_PROFILE_SPECS:
-                self._refresh_profile_combo(tab_id)
-            for tab_id in ("directories", "inputs_outputs", "visual_effects", "simulation_physics"):
-                selection, new_name = carried["profiles"][tab_id]
-                self._set_profile_selection(tab_id, selection)
-                self._profile_previous_selection[tab_id] = selection
-                # Shown as before, without taking the keyboard focus.
-                name_input = self.profile_name_inputs[tab_id]
-                name_input.setVisible(selection == "(new)")
-                name_input.setText(new_name if selection == "(new)" else "")
-                data = {key: values[key] for key in TAB_PROFILE_SPECS[tab_id]["defaults"]}
-                self._apply_profile_data(tab_id, data, read_only=selection == "(default)")
-            carried_mode = carried.get("edge_filter_mode")
-            if carried_mode in EDGE_FILTER_MODES:
-                self._set_edge_filter_mode(carried_mode, update=False)
-            # The cache list fills in once discovery knows the inputs' hashes,
-            # at once if they are carried over, else when hashing finishes.
-            self._carried_cache_choice = carried["cache_choice"]
+            self._restoring_carried = True
+            try:
+                # Named profiles come from the saved-config folder, itself perhaps unsaved.
+                self.inputs["SAVED_CONFIG_DIR"].setText(values["SAVED_CONFIG_DIR"])
+                for tab_id in PROFILE_TAB_IDS:
+                    self._refresh_profile_combo(tab_id)
+                for tab_id in ("directories", "inputs_outputs", "simulation_physics", "visual_effects"):
+                    read_only = False
+                    if tab_id in self.profile_selectors:
+                        selection, new_name = carried["profiles"].get(tab_id, ("(custom)", ""))
+                        self._set_profile_selection(tab_id, selection)
+                        self._profile_previous_selection[tab_id] = selection
+                        # Shown as before, without taking the keyboard focus.
+                        name_input = self.profile_name_inputs[tab_id]
+                        name_input.setVisible(selection == "(new)")
+                        name_input.setText(new_name if selection == "(new)" else "")
+                        read_only = selection == "(default)"
+                    data = {key: values[key] for key in TAB_PROFILE_SPECS[tab_id]["defaults"]}
+                    self._apply_profile_data(tab_id, data, read_only=read_only)
+                carried_mode = carried.get("edge_filter_mode")
+                if carried_mode in EDGE_FILTER_MODES:
+                    self._set_edge_filter_mode(carried_mode, update=False)
+                # The cache list fills in once discovery knows the inputs' hashes,
+                # at once if they are carried over, else when hashing finishes.
+                self._carried_cache_choice = dict(carried["cache_choice"])
+                self._carried_cache_choice.setdefault("preserve_edits", True)
+            finally:
+                self._restoring_carried = False
             self.update_live_validators()
             if carried["statistics"]:
                 self.show_statistics(carried["statistics"])
@@ -2447,16 +2832,27 @@ if __name__ == "__main__":
         def _apply_carried_cache_choice(self):
             choice, self._carried_cache_choice = self._carried_cache_choice, None
             if not choice:
-                return
+                return False
             if choice["new"]:
-                index = self.cb_cache_file.count() - 1
+                index = 0
             else:
                 index = self.cb_cache_file.findData(choice["data"])
-            if index >= 0:
-                self.cb_cache_file.setCurrentIndex(index)
-            if self._new_cache_selected():
-                self.line_new_cache.setText(choice["name"])
-            self._toggle_new_cache_input()
+                if index < 0:
+                    index = 1 if self.cb_cache_file.count() > 1 else 0
+            preserve_edits = bool(choice.get("preserve_edits", False))
+            self._suppress_cache_autofill = preserve_edits
+            try:
+                self.cb_cache_file.blockSignals(True)
+                try:
+                    self.cb_cache_file.setCurrentIndex(index)
+                finally:
+                    self.cb_cache_file.blockSignals(False)
+                if self._new_cache_selected():
+                    self.line_new_cache.setText(choice.get("name", ""))
+                self._on_cache_file_selection_changed(index)
+            finally:
+                self._suppress_cache_autofill = False
+            return True
 
         def closeEvent(self, event):
             self._cache_hash_request_id += 1
@@ -2468,6 +2864,28 @@ if __name__ == "__main__":
             for worker in list(self._statistics_workers.values()):
                 worker.wait(5000)
             super().closeEvent(event)
+
+        def _refresh_theme_widgets(self):
+            if getattr(self, "_refreshing_theme_widgets", False):
+                return
+            self._refreshing_theme_widgets = True
+            try:
+                self._refresh_workspace_folder_button_style()
+                self._refresh_cache_preview_style()
+                if getattr(self, "_workspace_error_text", ""):
+                    self._render_workspace_error_banner(self._workspace_error_text)
+                elif getattr(self, "_active_cache_info", None) is not None:
+                    self._render_cache_preview(self._active_cache_info)
+                for badge in set(getattr(self, "override_badges", {}).values()):
+                    badge.refresh_theme()
+            finally:
+                self._refreshing_theme_widgets = False
+
+        def changeEvent(self, event):
+            super().changeEvent(event)
+            from PySide6.QtCore import QEvent
+            if event.type() == QEvent.Type.StyleChange and hasattr(self, "btn_open_target_folder"):
+                self._refresh_theme_widgets()
             
         def run_consistency_check(self):
             import h5py
@@ -2546,19 +2964,23 @@ if __name__ == "__main__":
                 QEvent.Type.MouseButtonPress,
                 QEvent.Type.ToolTip,
             ):
-                if hasattr(self, 'tip_db'):
+                if isinstance(obj, OverrideBadge):
+                    tip = obj.toolTip()
+                elif hasattr(self, 'tip_db'):
                     tip = self.tip_db.get(obj, None)
                     if not tip and isinstance(obj, QWidget):
                         tip = obj.toolTip()
-                    if tip:
-                        # Hovering, and focus that Qt moves by itself, only
-                        # replace another tip. A status message stays until
-                        # the user picks an element with a tip by a left click
-                        # or the keyboard; then hovering works again.
-                        if self.tip_panel.shows_tip() or self._picks_tip_target(event):
-                            self.tip_panel.setTip(tip)
-                        if event_type == QEvent.Type.ToolTip:
-                            return True
+                else:
+                    tip = None
+                if tip:
+                    # Hovering, and focus that Qt moves by itself, only
+                    # replace another tip. A status message stays until
+                    # the user picks an element with a tip by a left click
+                    # or the keyboard; then hovering works again.
+                    if self.tip_panel.shows_tip() or self._picks_tip_target(event):
+                        self.tip_panel.setTip(tip)
+                    if event_type == QEvent.Type.ToolTip:
+                        return True
             return super().eventFilter(obj, event)
 
         @staticmethod
@@ -2581,9 +3003,51 @@ if __name__ == "__main__":
             targets = [widget]
             targets.extend(widget.findChildren(QWidget))
             for target in targets:
+                if isinstance(target, OverrideBadge):
+                    continue
                 if overwrite or target not in self.tip_db:
                     self.tip_db[target] = tip
                     target.installEventFilter(self)
+
+        def _workspace_cache_live_note(self, _field):
+            """Live Tip Panel note describing the active 3D workspace cache folder."""
+            if self._workspace_error_text:
+                return [LiveNote(self._workspace_error_text)]
+            if self._workspace_folder_exists and self.current_cache_folder:
+                return [
+                    LiveNote(
+                        translate("Config", "Workspace folder: {folder}"),
+                        {"folder": Code(os.path.basename(self.current_cache_folder))},
+                    ),
+                    LiveNote(
+                        translate("Config", "Path: {path}"),
+                        {"path": Code(self.current_cache_folder)},
+                    ),
+                    LiveNote(
+                        translate("Config", "Cached layouts: {count}"),
+                        {"count": Code(str(self._workspace_cache_count))},
+                    ),
+                ]
+            if self.current_cache_folder:
+                return [
+                    LiveNote(
+                        translate("Config", "Target folder: {folder} (not created yet)"),
+                        {"folder": Code(os.path.basename(self.current_cache_folder))},
+                    ),
+                    LiveNote(
+                        translate("Config", "Path: {path}"),
+                        {"path": Code(self.current_cache_folder)},
+                    ),
+                    LiveNote(
+                        translate(
+                            "Config",
+                            "A new 3D workspace folder will be created when generating a layout.",
+                        )
+                    ),
+                ]
+            if self._workspace_status_text:
+                return [LiveNote(self._workspace_status_text)]
+            return None
 
         def _folder_note(self, key, *, space=False):
             """The live notes of a directory field: the folder it resolves to now, and with space the room free there."""
@@ -2775,18 +3239,19 @@ if __name__ == "__main__":
                     details=(translate("Config", "Columns with occupancy below this percentage are excluded from logo and conservation calculations."),),
                 ),
                 "TARGET_CACHE": Tip(
-                    translate("Config", "Compatibility-specific folder for layout cache files matching the selected sequence set and network."),
-                    details=(translate("Config", "The status reports whether a compatible target folder is available; the folder button opens the layout-cache root."),),
+                    translate("Config", "3D workspace cache folder for the selected sequence set, network, and layout method."),
+                    details=(translate("Config", "Highlighted in the theme color when the workspace folder exists; click to open it. Greyed out until a layout is generated."),),
                     facts=False,
+                    live=self._workspace_cache_live_note,
                 ),
                 "TARGET_CACHE_FILE": Tip(
-                    translate("Config", "Selects a pre-computed 3D layout coordinate cache file (`.h5`) from the cache directory."),
-                    details=(translate("Config", "Instantly restores previously computed node positions to bypass physics simulation."),),
+                    translate("Config", "Selects a pre-computed 3D layout coordinate cache file (`.h5`) from the workspace cache folder."),
+                    details=(translate("Config", "Choosing an existing cache auto-fills the parameters below and on Simulation & Physics; editing any parameter marks it with an override indicator."),),
                 ),
                 "NEW_CACHE_NAME": Tip(
                     translate("Config", "Specifies a custom filename when saving a new layout configuration iteration."),
                     details=(translate("Config", "Only editable when Selected Cache File is set to `{entry}`.").format(
-                        entry=translate("Config", "(New Layout Cache)")
+                        entry=translate("Config", "New Layout")
                     ),),
                 ),
                 "NODE_SIZE": Tip(
@@ -3034,12 +3499,17 @@ if __name__ == "__main__":
                 self.labels.get("TARGET_CACHE"), target_cache_tip
             )
             self._register_tip_targets(
-                self.lbl_cache_tracker.parentWidget(), target_cache_tip
+                self.btn_open_target_folder, target_cache_tip
             )
+
+            for badge in set(self.override_badges.values()):
+                badge.installEventFilter(self)
 
             # Any remaining native Qt tooltip is also displayed in the shared
             # panel, and its native popup is suppressed by eventFilter().
             for widget in self.findChildren(QWidget):
+                if isinstance(widget, OverrideBadge):
+                    continue
                 if widget.toolTip():
                     self._register_tip_targets(
                         widget, widget.toolTip(), overwrite=False
@@ -3048,7 +3518,7 @@ if __name__ == "__main__":
             self._register_vr_tips()
         
         def _new_cache_selected(self, index=None):
-            # "(New Layout Cache)" is the only entry without a cache path.
+            # "New Layout" (index 0) is the only entry without a cache path.
             if index is None:
                 index = self.cb_cache_file.currentIndex()
             return index >= 0 and self.cb_cache_file.itemData(index) is None
@@ -3066,6 +3536,478 @@ if __name__ == "__main__":
         def _cache_file_activated(self, index):
             if self._new_cache_selected(index):
                 self.line_new_cache.setFocus()
+
+        def _register_override_badge(self, key, badge):
+            self.override_badges[key] = badge
+            badge.installEventFilter(self)
+            return badge
+
+        def _wrap_with_override_badge(self, key, widget, *, fixed_height=None):
+            container = QWidget()
+            container.setObjectName(f"overrideField_{key}")
+            row = QHBoxLayout(container)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+            badge = self._register_override_badge(key, OverrideBadge(key, parent=container))
+            row.addWidget(widget, 1)
+            row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+            if fixed_height is not None:
+                container.setFixedHeight(fixed_height)
+            return container
+
+        def _connect_cache_bound_signals(self):
+            # Tab 1 (below divider): edits update live override indicators without resetting workspace cache.
+            self.cb_score_mode.currentIndexChanged.connect(self._on_scoring_mode_changed)
+            self.cb_norm_mode.currentIndexChanged.connect(self._on_scoring_mode_changed)
+            self.line_ref.textChanged.connect(self._update_reference_controls)
+            self.line_ref.textChanged.connect(self._on_cache_bound_field_changed)
+            self.spin_alignment_offset.valueChanged.connect(self._on_cache_bound_field_changed)
+            self.spin_thresh.valueChanged.connect(self._on_cache_bound_field_changed)
+            self.spin_top.valueChanged.connect(self._on_cache_bound_field_changed)
+            self.spin_min_occ.valueChanged.connect(self._on_cache_bound_field_changed)
+            self.spin_umap_k.valueChanged.connect(self._on_cache_bound_field_changed)
+            self.spin_umap_md.valueChanged.connect(self._on_cache_bound_field_changed)
+            self.spin_pacmap_k.valueChanged.connect(self._on_cache_bound_field_changed)
+            self.cb_msa.currentTextChanged.connect(self._on_cache_bound_field_changed)
+            self.cb_embed.currentTextChanged.connect(self._on_cache_bound_field_changed)
+
+            # Tab 2 (Simulation & Physics): edits also drive live override indicators.
+            for key in VR_PHYSICS_PROFILE_DEFAULTS:
+                widget = self.inputs.get(key)
+                if widget is None:
+                    continue
+                if isinstance(widget, QComboBox):
+                    widget.currentIndexChanged.connect(self._on_cache_bound_field_changed)
+                elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+                    widget.valueChanged.connect(self._on_cache_bound_field_changed)
+                elif isinstance(widget, QLineEdit):
+                    widget.textChanged.connect(self._on_cache_bound_field_changed)
+                elif isinstance(widget, QPushButton) and widget.isCheckable():
+                    widget.toggled.connect(self._on_cache_bound_field_changed)
+                elif hasattr(widget, "toggled"):
+                    widget.toggled.connect(self._on_cache_bound_field_changed)
+
+        def _on_scoring_mode_changed(self, *_ignored):
+            if self._initializing_profiles or self._profile_loading or self._applying_cache_config:
+                return
+            self._cancel_statistics_if_inputs_changed()
+            self._refresh_override_indicators()
+
+        def _on_cache_bound_field_changed(self, *_ignored):
+            if self._initializing_profiles or self._profile_loading or self._applying_cache_config:
+                return
+            self._refresh_override_indicators()
+
+        def _cache_inspection_directories(self):
+            return {
+                key: (
+                    self.inputs[key].text()
+                    if key in self.inputs
+                    else globals().get(key, DIRECTORY_PROFILE_DEFAULTS[key])
+                )
+                for key in DIRECTORY_PROFILE_DEFAULTS
+            }
+
+        def _current_cache_bound_values(self):
+            """Return current Tab 1 (below divider) and Tab 2 values for override comparison."""
+            threshold_value, top_value = self._effective_edge_filter_values()
+            msa_name = self.cb_msa.currentText().strip()
+            embed_name = self.cb_embed.currentText().strip()
+            msa_val = (
+                os.path.join(self._resolved_directory_input("MSA_DIR"), msa_name).replace("\\", "/")
+                if msa_name else ""
+            )
+            embed_val = (
+                os.path.join(self._resolved_directory_input("EMBED_DIR"), embed_name).replace("\\", "/")
+                if embed_name else ""
+            )
+            values = {
+                "MSA_FILE": msa_val,
+                "EMBED_FILE": embed_val,
+                "ALIGNMENT_SCORE": combo_value(self.cb_score_mode) or None,
+                "NORM_MODE": combo_value(self.cb_norm_mode) or None,
+                "ALIGNMENT_REFERENCE": self.line_ref.text().strip(),
+                "ALIGNMENT_OFFSET": self.spin_alignment_offset.value(),
+                "FILTER_MIN_OCCUPANCY": self.spin_min_occ.value(),
+                "TOP_EDGE_PERCENT": top_value,
+                "SIMILARITY_THRESHOLD": threshold_value,
+                "UMAP_NEIGHBORS": self.spin_umap_k.value(),
+                "UMAP_MIN_DIST": self.spin_umap_md.value(),
+                "PACMAP_NEIGHBORS": self.spin_pacmap_k.value(),
+            }
+            for key in VR_PHYSICS_PROFILE_DEFAULTS:
+                widget = self.inputs.get(key)
+                if widget is None:
+                    continue
+                if isinstance(widget, QComboBox):
+                    values[key] = (
+                        widget.currentData()
+                        if key == "LAYOUT_DEVICE_SELECTION"
+                        else combo_value(widget)
+                    )
+                elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+                    values[key] = widget.value()
+                elif isinstance(widget, QLineEdit):
+                    values[key] = widget.text().strip()
+                elif hasattr(widget, "isChecked"):
+                    values[key] = bool(widget.isChecked())
+            return values
+
+        def _format_override_saved_value(self, key, value):
+            none_label = translate("Config", "(none)")
+            if value is None or (isinstance(value, str) and not value.strip()):
+                return none_label
+            if key in ("MSA_FILE", "EMBED_FILE"):
+                return os.path.basename(str(value)) or str(value)
+            if key == "ALIGNMENT_SCORE":
+                score_names = {
+                    "global": translate("Config", "global (Needleman-Wunsch)", "alignment score mode"),
+                    "local": translate("Config", "local (Smith-Waterman)", "alignment score mode"),
+                }
+                return score_names.get(str(value).lower(), str(value))
+            if key == "NORM_MODE":
+                return normalization_names().get(str(value).lower(), str(value))
+            if key in ("TOP_EDGE_PERCENT", "FILTER_MIN_OCCUPANCY"):
+                return f"{float(value):g}%"
+            if key == "AUTO_DT":
+                return (
+                    translate("Config", "Auto ON")
+                    if bool(value)
+                    else translate("Config", "Auto OFF")
+                )
+            if key == "ENABLE_PROGRESSIVE_SIMULATION":
+                return translate("Config", "ON") if bool(value) else translate("Config", "OFF")
+            if key == "PACKING_GEOMETRY":
+                geom_names = {
+                    "Square": translate("Config", "Square", "packing geometry"),
+                    "Circle": translate("Config", "Circle", "packing geometry"),
+                }
+                return geom_names.get(str(value), str(value))
+            if key == "LAYOUT_DEVICE_SELECTION":
+                return translate("Config", "Auto Benchmark") if str(value) == "auto" else str(value)
+            if isinstance(value, float):
+                return f"{value:g}"
+            return str(value)
+
+        def _clear_override_indicators(self):
+            self._active_cache_overrides = {}
+            for badge in set(self.override_badges.values()):
+                badge.set_override(False, "")
+
+        def _refresh_override_indicators(self):
+            if self._applying_cache_config or not hasattr(self, "override_badges"):
+                return
+            session_config = self._active_cache_session_config
+            if (
+                not isinstance(session_config, dict)
+                or self._new_cache_selected()
+                or self._workspace_error_text
+            ):
+                self._clear_override_indicators()
+                return
+
+            overrides = compute_cache_overrides(
+                self._current_cache_bound_values(),
+                session_config,
+                project_root=PROJECT_ROOT,
+                directories=self._cache_inspection_directories(),
+            )
+            self._active_cache_overrides = overrides
+
+            grouped_keys = {"SIMILARITY_THRESHOLD", "TOP_EDGE_PERCENT", "DT", "AUTO_DT"}
+            for key, badge in self.override_badges.items():
+                if key in grouped_keys:
+                    continue
+                if key in overrides:
+                    saved_str = self._format_override_saved_value(key, overrides[key]["saved"])
+                    tooltip = translate(
+                        "Config", "Overridden from cache (saved: {value})"
+                    ).format(value=saved_str)
+                    badge.set_override(True, tooltip)
+                else:
+                    badge.set_override(False, "")
+
+            # Shared SSN edge-filter badge (Similarity Threshold / Top Edge %)
+            edge_badge = self.override_badges.get("SIMILARITY_THRESHOLD")
+            if edge_badge is not None:
+                if "TOP_EDGE_PERCENT" in overrides or "SIMILARITY_THRESHOLD" in overrides:
+                    saved_top = session_config.get("top_edge_percent")
+                    saved_thr = session_config.get("similarity_threshold")
+                    if saved_top is not None and not isinstance(saved_top, bool):
+                        saved_str = translate("Config", "Top Edge %: {value}%").format(
+                            value=f"{float(saved_top):g}"
+                        )
+                    elif saved_thr is not None and not isinstance(saved_thr, bool):
+                        saved_str = translate("Config", "Similarity Threshold: {value}").format(
+                            value=f"{float(saved_thr):g}"
+                        )
+                    else:
+                        saved_str = translate("Config", "(none)")
+                    tooltip = translate(
+                        "Config", "Overridden from cache (saved: {value})"
+                    ).format(value=saved_str)
+                    edge_badge.set_override(True, tooltip)
+                else:
+                    edge_badge.set_override(False, "")
+
+            # Shared Step Size / Auto DT badge
+            dt_badge = self.override_badges.get("DT")
+            if dt_badge is not None:
+                dt_parts = []
+                if "AUTO_DT" in overrides:
+                    dt_parts.append(
+                        self._format_override_saved_value("AUTO_DT", overrides["AUTO_DT"]["saved"])
+                    )
+                if "DT" in overrides:
+                    dt_parts.append(
+                        translate("Config", "Step Size: {value}").format(
+                            value=self._format_override_saved_value("DT", overrides["DT"]["saved"])
+                        )
+                    )
+                if dt_parts:
+                    tooltip = translate(
+                        "Config", "Overridden from cache (saved: {value})"
+                    ).format(value=", ".join(dt_parts))
+                    dt_badge.set_override(True, tooltip)
+                else:
+                    dt_badge.set_override(False, "")
+
+        def _apply_cache_session_config(self, session_config):
+            """Auto-fill Tab 1 (below divider) and Tab 2 from a cache's session_config_json.
+
+            Leaves Tab 3 (Visual Effects) and Tab 4 (Directories) untouched.
+            """
+            if not isinstance(session_config, dict):
+                return
+            mapped = session_config_to_viewer_settings(session_config)
+            if not mapped:
+                return
+            network_type = str(session_config.get("network_type") or "alignment").strip().lower()
+
+            self._applying_cache_config = True
+            self._profile_loading = True
+            try:
+                # Ensure Tab 2 is editable (unlock "(default)" if needed) while leaving Tabs 3 & 4 untouched.
+                if "simulation_physics" in self.profile_selectors:
+                    self._set_profile_selection("simulation_physics", "(custom)")
+                    self._profile_previous_selection["simulation_physics"] = "(custom)"
+                    self._set_new_profile_field_visible("simulation_physics", False)
+                    self._set_profile_content_enabled("simulation_physics", True)
+
+                for key in ("MSA_FILE", "EMBED_FILE"):
+                    if key in mapped:
+                        self._set_widget_profile_value(key, mapped[key])
+
+                if network_type != "blast":
+                    if mapped.get("ALIGNMENT_SCORE") in PROFILE_ENUM_VALUES["ALIGNMENT_SCORE"]:
+                        select_combo_value(self.cb_score_mode, mapped["ALIGNMENT_SCORE"])
+                        self.update_norm_mode_options()
+                    if mapped.get("NORM_MODE") in PROFILE_ENUM_VALUES["NORM_MODE"]:
+                        select_combo_value(self.cb_norm_mode, mapped["NORM_MODE"])
+
+                self.line_ref.setText(str(mapped.get("ALIGNMENT_REFERENCE") or ""))
+                self.spin_alignment_offset.setValue(int(mapped.get("ALIGNMENT_OFFSET", 0) or 0))
+                self.spin_min_occ.setValue(float(mapped.get("FILTER_MIN_OCCUPANCY", 10.0)))
+                self.spin_umap_k.setValue(int(mapped.get("UMAP_NEIGHBORS", INPUT_PROFILE_DEFAULTS["UMAP_NEIGHBORS"])))
+                self.spin_umap_md.setValue(float(mapped.get("UMAP_MIN_DIST", INPUT_PROFILE_DEFAULTS["UMAP_MIN_DIST"])))
+                self.spin_pacmap_k.setValue(int(mapped.get("PACMAP_NEIGHBORS", INPUT_PROFILE_DEFAULTS["PACMAP_NEIGHBORS"])))
+
+                if not mapped.get("UMAP_MODE", False):
+                    self.spin_top.setOptionalValue(mapped.get("TOP_EDGE_PERCENT"))
+                    self.spin_thresh.setOptionalValue(mapped.get("SIMILARITY_THRESHOLD"))
+                    mode = (
+                        EDGE_FILTER_MODE_TOP_EDGE
+                        if mapped.get("TOP_EDGE_PERCENT") is not None
+                        else EDGE_FILTER_MODE_THRESHOLD
+                    )
+                    self._set_edge_filter_mode(mode, update=False)
+
+                for key in VR_PHYSICS_PROFILE_DEFAULTS:
+                    if key in mapped and key in self.inputs:
+                        val = mapped[key]
+                        if key == "PACKING_GEOMETRY":
+                            low = str(val).strip().lower()
+                            val = "Circle" if low == "circle" else "Square"
+                        self._set_widget_profile_value(key, val)
+            finally:
+                self._applying_cache_config = False
+                self._profile_loading = False
+
+            self._update_reference_controls()
+            self._update_filter_controls_state()
+            self._refresh_override_indicators()
+
+        def _refresh_workspace_folder_button_style(self):
+            if not hasattr(self, "btn_open_target_folder"):
+                return
+            btn = self.btn_open_target_folder
+            exists = bool(self._workspace_folder_exists and self.current_cache_folder)
+            btn.setProperty("workspaceExists", exists)
+            btn.setEnabled(exists)
+            if exists:
+                btn.setIcon(
+                    studio_icon("folder-open", TOKENS["primary_text"], TOKENS["text_disabled"])
+                )
+                btn.setStyleSheet(
+                    "QPushButton {"
+                    f" background: {TOKENS['primary']};"
+                    f" color: {TOKENS['primary_text']};"
+                    f" border: 1px solid {TOKENS['primary']};"
+                    f" border-radius: {TOKENS['radius']}px;"
+                    " min-height: 20px;"
+                    " padding: 3px;"
+                    "}"
+                    "QPushButton:hover {"
+                    f" background: {TOKENS['primary_hover']};"
+                    f" border-color: {TOKENS['primary_hover']};"
+                    "}"
+                    "QPushButton:pressed {"
+                    f" background: {TOKENS['primary_pressed']};"
+                    f" border-color: {TOKENS['primary_pressed']};"
+                    "}"
+                    "QPushButton:focus {"
+                    f" border: 2px solid {TOKENS['primary_focus']};"
+                    " padding: 2px;"
+                    "}"
+                    "QPushButton:disabled {"
+                    f" background: {TOKENS['field_disabled']};"
+                    f" border-color: {TOKENS['border']};"
+                    f" color: {TOKENS['text_disabled']};"
+                    "}"
+                )
+            else:
+                btn.setIcon(
+                    studio_icon("folder-open", TOKENS["text_subtle"], TOKENS["text_disabled"])
+                )
+                btn.setStyleSheet("")
+
+        def _refresh_cache_preview_style(self):
+            if not hasattr(self, "cache_preview_card"):
+                return
+            inset_bg = TOKENS["field"] if is_dark() else TOKENS["window"]
+            border = TOKENS["field_border"] if high_contrast() else TOKENS["border"]
+            self.cache_preview_card.setStyleSheet(
+                "QFrame#cachePreviewCard {"
+                f" background: {inset_bg};"
+                f" border: 1px solid {border};"
+                f" border-radius: {TOKENS['radius']}px;"
+                "}"
+            )
+
+        def _update_workspace_folder_button(self):
+            if not hasattr(self, "btn_open_target_folder"):
+                return
+            self._refresh_workspace_folder_button_style()
+            if self._workspace_error_text:
+                tooltip = self._workspace_error_text
+            elif self._workspace_folder_exists and self.current_cache_folder:
+                folder_name = os.path.basename(self.current_cache_folder)
+                tooltip = translate(
+                    "Config",
+                    "Open 3D Workspace Cache Folder\nFolder: {folder}\nPath: {path}\nCached layouts: {count}",
+                ).format(
+                    folder=folder_name,
+                    path=self.current_cache_folder,
+                    count=self._workspace_cache_count,
+                )
+            elif self.current_cache_folder:
+                folder_name = os.path.basename(self.current_cache_folder)
+                tooltip = translate(
+                    "Config",
+                    "3D Workspace Cache Folder (not created yet)\nFolder: {folder}\nPath: {path}\nA new 3D workspace folder will be created when generating a layout.",
+                ).format(
+                    folder=folder_name,
+                    path=self.current_cache_folder,
+                )
+            else:
+                tooltip = self._workspace_status_text or translate(
+                    "Config", "Open 3D Workspace Cache Folder"
+                )
+            self.btn_open_target_folder.setToolTip(tooltip)
+            self.btn_open_target_folder.setAccessibleName(tooltip)
+            if hasattr(self, "tip_panel"):
+                self.tip_panel.refresh()
+
+        def _render_cache_preview(self, info):
+            if not hasattr(self, "cache_preview_card"):
+                return
+            self._refresh_cache_preview_style()
+            self.lbl_cache_preview.setText(cache_preview_html(info))
+            self.cache_preview_card.setVisible(True)
+
+        def _render_workspace_error_banner(self, message):
+            if not hasattr(self, "cache_preview_card"):
+                return
+            self._refresh_cache_preview_style()
+            self.lbl_cache_preview.setText(
+                f'<span style="color: {status_color("danger")}; font-weight: 600;">'
+                f"{html.escape(wrappable(message))}</span>"
+            )
+            self.cache_preview_card.setVisible(True)
+
+        def _on_cache_file_selection_changed(self, index=None):
+            if index is None:
+                index = self.cb_cache_file.currentIndex()
+            self._toggle_new_cache_input()
+            if self._workspace_error_text:
+                self._active_cache_info = None
+                self._active_cache_session_config = None
+                self._clear_override_indicators()
+                self._render_workspace_error_banner(self._workspace_error_text)
+                return
+            if index < 0 or self._new_cache_selected(index):
+                self._active_cache_info = None
+                self._active_cache_session_config = None
+                if hasattr(self, "cache_preview_card"):
+                    self.cache_preview_card.setVisible(False)
+                self._clear_override_indicators()
+                return
+
+            rel_path = self.cb_cache_file.itemData(index)
+            info = self._workspace_cache_infos.get(rel_path)
+            if info is None and rel_path:
+                try:
+                    saved_layout_dir = os.path.abspath(
+                        self._resolved_directory_input("SAVED_LAYOUT_DIR")
+                    )
+                    full_path = cache_manifest.resolve_relative_cache_path(
+                        saved_layout_dir, rel_path
+                    )
+                    info = cache_manifest.inspect_layout_cache(
+                        full_path,
+                        project_root=PROJECT_ROOT,
+                        directories=self._cache_inspection_directories(),
+                    )
+                    self._workspace_cache_infos[rel_path] = info
+                except (OSError, cache_manifest.CacheManifestError):
+                    info = {"filename": os.path.basename(str(rel_path))}
+
+            self._active_cache_info = info
+            session_config = info.get("session_config") if isinstance(info, dict) else None
+            self._active_cache_session_config = (
+                session_config if isinstance(session_config, dict) else None
+            )
+            self._render_cache_preview(info)
+            if not self._suppress_cache_autofill and isinstance(self._active_cache_session_config, dict):
+                self._apply_cache_session_config(self._active_cache_session_config)
+            else:
+                self._refresh_override_indicators()
+
+        def collect_viewer_overrides(self, target_cache_path=None):
+            """Return Viewer launch overrides for the currently selected existing cache."""
+            if self._new_cache_selected():
+                return {}
+            session_config = self._active_cache_session_config
+            if not isinstance(session_config, dict) and target_cache_path:
+                session_config = cache_manifest.read_cache_session_config(target_cache_path)
+            if not isinstance(session_config, dict):
+                return {}
+            return extract_viewer_overrides_payload(
+                self._current_cache_bound_values(),
+                session_config,
+                project_root=PROJECT_ROOT,
+                directories=self._cache_inspection_directories(),
+            )
 
         def _directory_base_values(self):
             return {
@@ -3122,42 +4064,48 @@ if __name__ == "__main__":
                 return
 
             try:
-                cache_files = [
-                    (entry.name, entry.stat().st_mtime)
-                    for entry in os.scandir(folder_path)
-                    if entry.is_file() and entry.name.lower().endswith(".h5")
-                ]
-                cache_files.sort(key=lambda item: item[1], reverse=True)
                 saved_layout_dir = os.path.abspath(
                     self._resolved_directory_input("SAVED_LAYOUT_DIR")
                 )
+                cache_entries = cache_manifest.list_workspace_caches(
+                    folder_path,
+                    project_root=PROJECT_ROOT,
+                    directories=self._cache_inspection_directories(),
+                )
                 cache_items = [
                     (
-                        filename,
+                        info["filename"],
                         cache_manifest.relative_cache_path(
-                            saved_layout_dir, folder_path, filename
+                            saved_layout_dir, folder_path, info["filename"]
                         ),
+                        info.get("summary_label") or "",
+                        info,
                     )
-                    for filename, _mtime in cache_files
+                    for info in cache_entries
                 ]
             except (OSError, cache_manifest.CacheManifestError):
                 return
 
             new_cache_was_selected = self._new_cache_selected()
             current_data = self.cb_cache_file.currentData()
+            self._workspace_cache_count = len(cache_items)
+            self._workspace_cache_infos = {
+                relative_path: info for _filename, relative_path, _summary, info in cache_items
+            }
             self.cb_cache_file.blockSignals(True)
             try:
                 self.cb_cache_file.clear()
-                for filename, relative_path in cache_items:
-                    self.cb_cache_file.addItem(filename, relative_path)
-                self.cb_cache_file.addItem(translate("Config", "(New Layout Cache)"), None)
+                self.cb_cache_file.addItem(translate("Config", "New Layout"), None)
+                for filename, relative_path, summary, _info in cache_items:
+                    label = f"{filename}  ({summary})" if summary else filename
+                    self.cb_cache_file.addItem(label, relative_path)
 
                 if new_cache_was_selected:
-                    selected_index = self.cb_cache_file.count() - 1
+                    selected_index = 0
                 else:
                     selected_index = self.cb_cache_file.findData(current_data)
                     if selected_index < 0:
-                        selected_index = 0
+                        selected_index = 1 if cache_items else 0
                 self.cb_cache_file.setCurrentIndex(selected_index)
             finally:
                 self.cb_cache_file.blockSignals(False)
@@ -3165,7 +4113,12 @@ if __name__ == "__main__":
             self.line_new_cache.setPlaceholderText(
                 self._default_new_cache_name(folder_path)
             )
-            self._toggle_new_cache_input()
+            self._update_workspace_folder_button()
+            self._suppress_cache_autofill = True
+            try:
+                self._on_cache_file_selection_changed(self.cb_cache_file.currentIndex())
+            finally:
+                self._suppress_cache_autofill = False
 
         def refresh_combo(self, combo, dir_key, ext_list):
             import os  # Moved here to ensure it's loaded before use
@@ -3183,28 +4136,42 @@ if __name__ == "__main__":
                 if current in files:
                     combo.setCurrentText(current)
             combo.blockSignals(False)
-            self.update_live_validators()
+            if combo in (self.cb_fasta, self.cb_hdf5):
+                self.update_live_validators()
+            else:
+                self._on_cache_bound_field_changed()
 
         def _show_cache_status(self, text, status, bold=False):
-            """Show the target cache line in a status colour ("success", "danger" or "subtle")."""
-            self.lbl_cache_tracker.setText(text)
-            weight = " font-weight: 600;" if bold else ""
-            self.lbl_cache_tracker.setStyleSheet(f"color: {status_color(status)};{weight}")
+            """Record workspace status and update the Cache button tooltip / preview error banner."""
+            self._workspace_status_text = text
+            self._workspace_status_kind = status
+            self._workspace_error_text = text if status == "danger" else ""
+            if self._workspace_error_text:
+                self._render_workspace_error_banner(self._workspace_error_text)
+            elif hasattr(self, "cache_preview_card") and self._active_cache_info is None:
+                self.cache_preview_card.setVisible(False)
+            self._update_workspace_folder_button()
 
         def _set_cache_unavailable(self, message, status="subtle"):
             self._carried_cache_choice = None
             self._saved_cache_look = None
             self._cache_listing_shown = None
+            self._active_workspace_key = None
+            self._active_cache_info = None
+            self._active_cache_session_config = None
+            self._workspace_cache_infos = {}
+            self._workspace_cache_count = 0
+            self._workspace_folder_exists = False
             self._cache_launch_allowed = False
             self._update_save_run_button()
             self.current_cache_folder = None
-            self._show_cache_status(message, status)
             self.cb_cache_file.blockSignals(True)
             self.cb_cache_file.clear()
             self.cb_cache_file.setEnabled(False)
             self.cb_cache_file.blockSignals(False)
             self._toggle_new_cache_input()
-            self.btn_open_target_folder.setEnabled(False)
+            self._clear_override_indicators()
+            self._show_cache_status(message, status)
 
         def _cache_paths_from_inputs(self):
             fasta_name = self.cb_fasta.currentText().strip()
@@ -3278,7 +4245,7 @@ if __name__ == "__main__":
             return cache_manifest.next_cache_version_filename(folder_path)
 
         def _apply_cache_discovery(self, records, refresh=False):
-            """Show the cache folder these inputs and settings match, and its caches.
+            """Show the v2 3D workspace folder matching these inputs and layout method, and its caches.
 
             refresh=True is another look for the same inputs (_recheck_saved_caches).
             Finding what is shown, it leaves the window alone; otherwise a
@@ -3291,24 +4258,28 @@ if __name__ == "__main__":
                 return
 
             network_type = records["network_type"]
+            score_kind = records.get("score_kind", cache_manifest.SCORE_KIND_EVALUE)
             self._set_network_type_controls(network_type)
             settings = self._cache_setting_values()
             try:
-                compatibility = cache_manifest.build_compatibility(
+                layout_mode = cache_manifest.resolve_layout_mode(
+                    umap_mode=settings["umap_mode"],
+                    layout_method=settings["layout_method"],
+                    layout_dimensions=LAYOUT_DIMENSIONS,
+                )
+                compatibility = cache_manifest.build_workspace_compatibility(
                     records["sequence"]["sha256"],
                     records["network"]["sha256"],
-                    network_type,
-                    score_kind=records.get("score_kind", cache_manifest.SCORE_KIND_EVALUE),
-                    **settings,
+                    layout_mode=layout_mode,
                 )
                 saved_layout_dir = os.path.abspath(
                     self._resolved_directory_input("SAVED_LAYOUT_DIR")
                 )
-                canonical_name = cache_manifest.build_canonical_cache_name(
+                canonical_name = cache_manifest.build_workspace_folder_name(
                     sequence_path,
                     network_path,
-                    network_type,
-                    **settings,
+                    layout_mode=layout_mode,
+                    expected_network_type=network_type,
                 )
                 default_folder = cache_manifest.resolve_default_cache_folder(
                     saved_layout_dir, canonical_name, compatibility,
@@ -3321,7 +4292,7 @@ if __name__ == "__main__":
                     self._saved_cache_names(saved_layout_dir, subfolders=True),
                     self._saved_cache_names(default_folder),
                 ]
-                matches = cache_manifest.find_matching_manifest_folders(
+                matches = cache_manifest.find_matching_workspace_folders(
                     saved_layout_dir, compatibility
                 )
                 for item in matches:
@@ -3332,23 +4303,23 @@ if __name__ == "__main__":
                 if len(matches) == 1:
                     # Listed here, so a folder removed since the search shows as an error.
                     active_folder = matches[0]["folder"]
-                    cache_files = [
-                        entry.name
-                        for entry in os.scandir(active_folder)
-                        if entry.is_file() and entry.name.lower().endswith(".h5")
-                    ]
-                    cache_files.sort(
-                        key=lambda name: os.path.getmtime(os.path.join(active_folder, name)),
-                        reverse=True,
+                    if not os.path.isdir(active_folder):
+                        raise FileNotFoundError(active_folder)
+                    cache_entries = cache_manifest.list_workspace_caches(
+                        active_folder,
+                        project_root=PROJECT_ROOT,
+                        directories=self._cache_inspection_directories(),
                     )
                     cache_items = [
                         (
-                            filename,
+                            info["filename"],
                             cache_manifest.relative_cache_path(
-                                saved_layout_dir, active_folder, filename
+                                saved_layout_dir, active_folder, info["filename"]
                             ),
+                            info.get("summary_label") or "",
+                            info,
                         )
-                        for filename in cache_files
+                        for info in cache_entries
                     ]
             except Exception as error:
                 self._set_cache_unavailable(
@@ -3357,18 +4328,53 @@ if __name__ == "__main__":
                 )
                 return
 
-            listing = (tuple(item["folder"] for item in matches), default_folder, tuple(cache_items))
+            workspace_key = (
+                os.path.normcase(saved_layout_dir),
+                compatibility["sequence_sha256"],
+                compatibility["network_sha256"],
+                compatibility["layout_mode"],
+            )
+            listing_keys = tuple(
+                (filename, relative_path, summary)
+                for filename, relative_path, summary, _info in cache_items
+            )
+            listing = (tuple(item["folder"] for item in matches), default_folder, listing_keys)
             shown, self._cache_listing_shown = self._cache_listing_shown, listing
             self._saved_cache_look = (saved_layout_dir, tuple(looked_at), tuple(state))
             if refresh:
                 if listing == shown:
                     return
                 shown_items = shown[2] if shown else ()
-                appeared = [data for name, data in cache_items if (name, data) not in shown_items]
-                self._carried_cache_choice = (
-                    {"new": False, "data": appeared[0], "name": ""}
-                    if appeared else self._current_cache_choice()
-                )
+                shown_pairs = {(name, rel) for name, rel, _summary in shown_items}
+                appeared = [
+                    rel for name, rel, _summary in listing_keys
+                    if (name, rel) not in shown_pairs
+                ]
+                if appeared:
+                    self._carried_cache_choice = {
+                        "new": False,
+                        "data": appeared[0],
+                        "name": "",
+                        "preserve_edits": False,
+                    }
+                else:
+                    self._carried_cache_choice = {
+                        **self._current_cache_choice(),
+                        "preserve_edits": True,
+                    }
+            elif (
+                self._carried_cache_choice is None
+                and self._active_workspace_key == workspace_key
+                and listing == shown
+            ):
+                self._workspace_cache_count = len(cache_items)
+                self._workspace_cache_infos = {
+                    relative_path: info
+                    for _filename, relative_path, _summary, info in cache_items
+                }
+                self._update_workspace_folder_button()
+                self._refresh_override_indicators()
+                return
 
             self.cb_cache_file.blockSignals(True)
             self.cb_cache_file.clear()
@@ -3377,11 +4383,17 @@ if __name__ == "__main__":
             if len(matches) > 1:
                 folders = tuple(item["folder"] for item in matches)
                 self.current_cache_folder = None
+                self._active_workspace_key = None
+                self._active_cache_info = None
+                self._active_cache_session_config = None
+                self._workspace_folder_exists = False
+                self._workspace_cache_count = 0
+                self._workspace_cache_infos = {}
                 self._cache_launch_allowed = False
                 self._update_save_run_button()
                 self.cb_cache_file.setEnabled(False)
                 self._toggle_new_cache_input()
-                self.btn_open_target_folder.setEnabled(False)
+                self._clear_override_indicators()
                 self._show_cache_status(translate(
                     "Config", "Error: %n compatible cache folder(s) found", None, len(folders)
                 ), "danger", bold=True)
@@ -3395,35 +4407,43 @@ if __name__ == "__main__":
                 return
 
             self._last_duplicate_signature = None
+            self._active_workspace_key = workspace_key
+            self._workspace_folder_exists = bool(matches)
+            self._workspace_cache_count = len(cache_items)
+            self._workspace_cache_infos = {
+                relative_path: info
+                for _filename, relative_path, _summary, info in cache_items
+            }
+
+            self.cb_cache_file.addItem(translate("Config", "New Layout"), None)
             if matches:
                 active_folder = matches[0]["folder"]
                 self.current_cache_folder = active_folder
-                for filename, relative_path in cache_items:
-                    self.cb_cache_file.addItem(filename, relative_path)
+                for filename, relative_path, summary, _info in cache_items:
+                    label = f"{filename}  ({summary})" if summary else filename
+                    self.cb_cache_file.addItem(label, relative_path)
                 self._show_cache_status(translate(
                     "Config", "Compatible Folder: {folder}"
                 ).format(folder=os.path.basename(active_folder)), "success", bold=True)
-                self.btn_open_target_folder.setEnabled(True)
             else:
                 active_folder = default_folder
                 default_name = os.path.basename(default_folder)
                 self.current_cache_folder = active_folder
                 self._show_cache_status(translate(
                     "Config", "Target Folder: {folder} [Needs Computing]"
-                ).format(folder=default_name), "danger")
-                self.btn_open_target_folder.setEnabled(False)
+                ).format(folder=default_name), "subtle")
 
             self.line_new_cache.setPlaceholderText(
                 self._default_new_cache_name(active_folder)
             )
-            self.cb_cache_file.addItem(translate("Config", "(New Layout Cache)"), None)
             self.cb_cache_file.setEnabled(True)
-            self.cb_cache_file.setCurrentIndex(0)
+            default_index = 1 if cache_items else 0
+            self.cb_cache_file.setCurrentIndex(default_index)
             self.cb_cache_file.blockSignals(False)
             self._cache_launch_allowed = True
             self._update_save_run_button()
-            self._toggle_new_cache_input()
-            self._apply_carried_cache_choice()
+            if not self._apply_carried_cache_choice():
+                self._on_cache_file_selection_changed(default_index)
 
         def _cache_hash_completed(self, request_id, cache_keys, records, error):
             worker = self._cache_hash_workers.pop(request_id, None)
@@ -3448,6 +4468,8 @@ if __name__ == "__main__":
             refresh=True looks again for the same inputs (_apply_cache_discovery);
             inputs that must be hashed again count as new ones.
             """
+            if getattr(self, "_restoring_carried", False):
+                return
             sequence_path, network_path = self._cache_paths_from_inputs()
             if not sequence_path or not network_path:
                 self._cancel_cache_hashing()
@@ -3539,7 +4561,7 @@ if __name__ == "__main__":
                         names = [
                             entry.name for entry in entries
                             if entry.name.lower() == cache_manifest.MANIFEST_FILENAME
-                            or entry.name.lower().endswith(".h5")
+                            or cache_manifest.is_layout_cache_filename(entry.name)
                         ]
             except OSError:
                 return None
@@ -3584,48 +4606,65 @@ if __name__ == "__main__":
             )
             layout.setHorizontalSpacing(CONFIG_FIELD_HORIZONTAL_SPACING)
             layout.setVerticalSpacing(CONFIG_TAB_ROW_SPACING)
-            self._add_profile_selector("inputs_outputs", layout)
-            self._add_profile_separator("inputs_outputs", layout)
+            # Tab 1 (Inputs & Layout) is persisted in each .h5 layout cache, so
+            # it has no Saved Config bar; Tabs 2, 3, and 4 keep theirs.
             self.profile_content_widgets["inputs_outputs"] = []
-            
-            def add_row(key, label_text, widget):
-                lbl = QLabel(label_text)
-                self._label_column.append(lbl)
-                layout.addRow(lbl, widget)
-                self.labels[key] = lbl
-                self.inputs[key] = widget
 
-            # Helper for adding a combobox + dynamic folder button
-            def add_row_with_dynamic_btn(key, label_text, combo, dir_key, default_dir):
+            def build_file_combo_with_folder_btn(combo, dir_key, default_dir, *, badge_key=None):
                 container = QWidget()
                 container.setObjectName("wrapper")
                 h_lay = QHBoxLayout(container)
                 h_lay.setContentsMargins(0, 0, 0, 0)
-                
+                h_lay.setSpacing(6)
+
                 btn = icon_button("folder-open", translate("Config", "Open Folder"))
                 btn.setFixedWidth(30)
-                
+
                 def open_folder(checked):
-                    import os
-                    # Read from the directory input if it exists, otherwise use the default global
                     path = self.inputs[dir_key].text() if dir_key in self.inputs else globals().get(dir_key, default_dir)
                     abs_path = str(self._absolute_project_path(path))
                     os.makedirs(abs_path, exist_ok=True)
                     Desktop_Open.open_path(abs_path)
-                    
+
                 btn.clicked.connect(open_folder)
-                
-                h_lay.addWidget(combo)
+
+                h_lay.addWidget(combo, 1)
+                if badge_key is not None:
+                    badge = self._register_override_badge(
+                        badge_key, OverrideBadge(badge_key, parent=container)
+                    )
+                    h_lay.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
                 h_lay.addWidget(btn)
-                
-                lbl = QLabel(label_text)
-                self._label_column.append(lbl)
-                layout.addRow(lbl, container)
-                self.labels[key] = lbl
-                self.inputs[key] = combo 
-            
-            # --- Sequence Set Input ---
-            # Use DynamicComboBox and bind the refresh function directly to the click event!
+                return container
+
+            # =================================================================
+            # Top Workspace Identity Zone (Rows 1–4 above divider)
+            # =================================================================
+            umap_mode_val = globals().get("UMAP_MODE", False)
+            if isinstance(umap_mode_val, str):
+                umap_mode_val = umap_mode_val.lower() in ['true', '1', 't', 'y', 'yes']
+            saved_method = str(globals().get("LAYOUT_METHOD") or "umap")
+            self._manifold_method = saved_method if saved_method in MANIFOLD_METHODS else "umap"
+
+            self.cb_layout_method = NoScrollComboBox()
+            # Its longest choice is PaCMAP, and it keeps room for all of it however narrow the row
+            # gets. Set before anything measures it: a combo box keeps the minimum width it first
+            # works out.
+            self.cb_layout_method.setMinimumContentsLength(LAYOUT_METHOD_MINIMUM_CHARACTERS)
+            add_combo_options(self.cb_layout_method, list(LAYOUT_CHOICES), [
+                layout_method_names()[choice] for choice in LAYOUT_CHOICES
+            ])
+            select_combo_value(self.cb_layout_method, layout_choice(umap_mode_val, self._manifold_method))
+            self.cb_layout_method.currentIndexChanged.connect(self._layout_choice_changed)
+
+            lbl_method = QLabel(translate("Config", "Method:"))
+            # One widget, two settings: the dropdown is "LAYOUT_METHOD" here, and the
+            # settings readers and writers (collect_data, the profile and carry-over
+            # methods) give UMAP_MODE and LAYOUT_METHOD their values from it.
+            self.labels["LAYOUT_METHOD"] = lbl_method
+            self.inputs["LAYOUT_METHOD"] = self.cb_layout_method
+
+            # --- Row 1: Sequence Set / Subset (.fasta) + compact Method: ---
             self.cb_fasta = DynamicComboBox(lambda: self.refresh_combo(self.cb_fasta, "FASTA_DIR", ['.fasta']))
             seq_dir = globals().get("FASTA_DIR", os.path.join("Input_Files", "Sequence_Sets"))
             fasta_files = [f for f in os.listdir(seq_dir) if f.endswith('.fasta')] if os.path.exists(seq_dir) else []
@@ -3633,12 +4672,19 @@ if __name__ == "__main__":
             fasta_val = globals().get("NODE_FASTA_FILE") or ""
             if os.path.basename(fasta_val) in fasta_files:
                 self.cb_fasta.setCurrentText(os.path.basename(fasta_val))
-            add_row_with_dynamic_btn(
-                "NODE_FASTA_FILE", translate("Config", "Sequence Set / Subset (.fasta):"),
-                self.cb_fasta, "FASTA_DIR", seq_dir,
+            fasta_container = build_file_combo_with_folder_btn(self.cb_fasta, "FASTA_DIR", seq_dir)
+            lbl_fasta = QLabel(translate("Config", "Sequence Set / Subset (.fasta):"))
+            fasta_row = self._make_field_group(
+                [(lbl_fasta, fasta_container), (lbl_method, self.cb_layout_method)],
+                name="workspaceFastaRow",
+                trailing=True,
+                control_stretches=(1, 0),
             )
-            
-            # --- HDF5 Input ---
+            layout.addRow(fasta_row)
+            self.labels["NODE_FASTA_FILE"] = lbl_fasta
+            self.inputs["NODE_FASTA_FILE"] = self.cb_fasta
+
+            # --- Row 2: Network Edges Input (.h5) + Cache: workspace folder button ---
             self.cb_hdf5 = DynamicComboBox(lambda: self.refresh_combo(self.cb_hdf5, "HDF5_DIR", ['.h5']))
             hdf5_dir = globals().get("HDF5_DIR", os.path.join("Input_Files", "Networks_EValues"))
             hdf5_files = [f for f in os.listdir(hdf5_dir) if f.endswith('.h5')] if os.path.exists(hdf5_dir) else []
@@ -3646,11 +4692,145 @@ if __name__ == "__main__":
             hdf5_val = globals().get("INPUT_HDF5") or ""
             if os.path.basename(hdf5_val) in hdf5_files:
                 self.cb_hdf5.setCurrentText(os.path.basename(hdf5_val))
-            add_row_with_dynamic_btn(
-                "INPUT_HDF5", translate("Config", "Network Edges Input (.h5):"),
-                self.cb_hdf5, "HDF5_DIR", hdf5_dir,
+            hdf5_container = build_file_combo_with_folder_btn(self.cb_hdf5, "HDF5_DIR", hdf5_dir)
+            lbl_hdf5 = QLabel(translate("Config", "Network Edges Input (.h5):"))
+
+            lbl_cache = QLabel(translate("Config", "Cache:"))
+            self.btn_open_target_folder = icon_button(
+                "folder-open", translate("Config", "Open 3D Workspace Cache Folder")
             )
-            
+            self.btn_open_target_folder.setObjectName("openWorkspaceCacheButton")
+            self.btn_open_target_folder.setFixedWidth(30)
+            self.btn_open_target_folder.setEnabled(False)
+            self.btn_open_workspace_folder = self.btn_open_target_folder
+
+            def open_target_folder(checked):
+                path = getattr(self, "current_cache_folder", None)
+                if path and os.path.exists(path):
+                    Desktop_Open.open_path(os.path.abspath(path))
+
+            self.btn_open_target_folder.clicked.connect(open_target_folder)
+
+            cache_btn_wrapper = QWidget()
+            cache_btn_wrapper.setObjectName("workspaceCacheButtonWrapper")
+            cache_btn_layout = QHBoxLayout(cache_btn_wrapper)
+            cache_btn_layout.setContentsMargins(0, 0, 0, 0)
+            cache_btn_layout.setSpacing(0)
+            cache_btn_layout.addWidget(self.btn_open_target_folder)
+            cache_btn_layout.addStretch(1)
+
+            hdf5_row = self._make_field_group(
+                [(lbl_hdf5, hdf5_container), (lbl_cache, cache_btn_wrapper)],
+                name="workspaceNetworkRow",
+                trailing=True,
+                control_stretches=(1, 0),
+            )
+            layout.addRow(hdf5_row)
+            self.labels["INPUT_HDF5"] = lbl_hdf5
+            self.inputs["INPUT_HDF5"] = self.cb_hdf5
+            self.labels["TARGET_CACHE"] = lbl_cache
+
+            # Coordinate Row 1 & Row 2 so Sequence Set and Network Edges dropdowns share
+            # identical width and Method: / Cache: align cleanly in the right column.
+            ws_rows = [fasta_row.layout(), hdf5_row.layout()]
+            self._workspace_input_rows = ws_rows
+            ws_right_label_width = max(
+                ws_rows[0]._label_width(lbl_method),
+                ws_rows[1]._label_width(lbl_cache),
+            )
+            lbl_method.setFixedWidth(ws_right_label_width)
+            lbl_cache.setFixedWidth(ws_right_label_width)
+
+            def workspace_column_widths(width):
+                gap = CONFIG_FIELD_HORIZONTAL_SPACING
+                left_min = max(
+                    ws_rows[0]._column_minima()[0],
+                    ws_rows[1]._column_minima()[0],
+                )
+                right_control = max(
+                    ws_rows[0]._minimum(self.cb_layout_method).width(),
+                    ws_rows[1]._minimum(cache_btn_wrapper).width(),
+                )
+                right = ws_right_label_width + gap + right_control
+                total_min = left_min + gap + right
+                if width is None:
+                    return total_min
+                return [max(left_min, width - gap - right), right]
+
+            for row in ws_rows:
+                row.column_width_provider = workspace_column_widths
+                row.stack_peers = ws_rows
+                row.invalidate()
+
+            # --- Row 3: Selected Cache File ---
+            target_container = QWidget()
+            target_container.setObjectName("wrapper")
+            target_lay = ResponsiveSelectorLayout(target_container)
+            target_lay.setContentsMargins(0, 0, 0, 0)
+
+            self.cb_cache_file = DynamicComboBox(self._refresh_cache_file_combo)
+            self.cb_cache_file.setEnabled(False)
+
+            self.line_new_cache = QLineEdit()
+            self.line_new_cache.setVisible(False)
+            self.line_new_cache.setEnabled(False)
+
+            self.btn_open_cache = icon_button(
+                "folder-open", translate("Config", "Open Saved Layouts Folder")
+            )
+            self.btn_open_cache.setFixedWidth(30)
+
+            def open_cache_folder(checked):
+                dir_input = self.inputs.get("SAVED_LAYOUT_DIR")
+                path = dir_input.text() if dir_input else globals().get("SAVED_LAYOUT_DIR", os.path.join("Cache_Files", "Saved_Layouts"))
+                abs_path = str(self._absolute_project_path(path))
+                os.makedirs(abs_path, exist_ok=True)
+                Desktop_Open.open_path(abs_path)
+
+            self.btn_open_cache.clicked.connect(open_cache_folder)
+
+            target_lay.addWidget(self.cb_cache_file, 1)
+            target_lay.addWidget(self.line_new_cache, 1)
+            target_lay.addWidget(self.btn_open_cache)
+
+            lbl_cache_file = QLabel(translate("Config", "Selected Cache File:"))
+            self._label_column.append(lbl_cache_file)
+            layout.addRow(lbl_cache_file, target_container)
+            self.labels["TARGET_CACHE_FILE"] = lbl_cache_file
+            self.inputs["TARGET_CACHE_FILE"] = self.cb_cache_file
+            self.inputs["NEW_CACHE_NAME"] = self.line_new_cache
+
+            self.cb_cache_file.currentIndexChanged.connect(self._on_cache_file_selection_changed)
+            self.cb_cache_file.activated.connect(self._cache_file_activated)
+
+            # --- Row 4: Cache Preview Panel (Studio Theme inset card; collapses on New Layout) ---
+            self.cache_preview_card = QFrame()
+            self.cache_preview_card.setObjectName("cachePreviewCard")
+            self.cache_preview_card.setFrameShape(QFrame.Shape.NoFrame)
+            preview_layout = QVBoxLayout(self.cache_preview_card)
+            preview_layout.setContentsMargins(10, 8, 10, 8)
+            preview_layout.setSpacing(0)
+            self.lbl_cache_preview = QLabel()
+            self.lbl_cache_preview.setObjectName("cachePreviewLabel")
+            self.lbl_cache_preview.setWordWrap(True)
+            self.lbl_cache_preview.setTextFormat(Qt.TextFormat.RichText)
+            self.lbl_cache_preview.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            preview_layout.addWidget(self.lbl_cache_preview)
+            self._refresh_cache_preview_style()
+            self.cache_preview_card.setVisible(False)
+            layout.addRow(self.cache_preview_card)
+
+            # --- Horizontal Divider ---
+            self.cache_file_separator = self._add_padded_separator(
+                layout, "cache_file_separator"
+            )
+
+            # =================================================================
+            # Below Divider: Per-layout / overridable inputs & parameters
+            # =================================================================
+
             # --- MSA Input ---
             self.cb_msa = DynamicComboBox(lambda: self.refresh_combo(self.cb_msa, "MSA_DIR", ['.fasta', '.h5']))
             msa_dir_path = globals().get("MSA_DIR", os.path.join("Input_Files", "Multiple_Alignments"))
@@ -3659,10 +4839,14 @@ if __name__ == "__main__":
             msa_val = globals().get("MSA_FILE") or ""
             if os.path.basename(msa_val) in msa_files:
                 self.cb_msa.setCurrentText(os.path.basename(msa_val))
-            add_row_with_dynamic_btn(
-                "MSA_FILE", translate("Config", "MSA Input (.fasta / _sparse.h5):"),
-                self.cb_msa, "MSA_DIR", msa_dir_path,
+            msa_container = build_file_combo_with_folder_btn(
+                self.cb_msa, "MSA_DIR", msa_dir_path, badge_key="MSA_FILE"
             )
+            lbl_msa = QLabel(translate("Config", "MSA Input (.fasta / _sparse.h5):"))
+            self._label_column.append(lbl_msa)
+            layout.addRow(lbl_msa, msa_container)
+            self.labels["MSA_FILE"] = lbl_msa
+            self.inputs["MSA_FILE"] = self.cb_msa
 
             # --- Embedding Input (optional, like the MSA) ---
             self.cb_embed = DynamicComboBox(lambda: self.refresh_combo(self.cb_embed, "EMBED_DIR", ['.h5']))
@@ -3672,34 +4856,32 @@ if __name__ == "__main__":
             embed_val = globals().get("EMBED_FILE") or ""
             if os.path.basename(embed_val) in embed_files:
                 self.cb_embed.setCurrentText(os.path.basename(embed_val))
-            add_row_with_dynamic_btn(
-                "EMBED_FILE", translate("Config", "Embedding Input (.h5):"),
-                self.cb_embed, "EMBED_DIR", embed_dir_path,
+            embed_container = build_file_combo_with_folder_btn(
+                self.cb_embed, "EMBED_DIR", embed_dir_path, badge_key="EMBED_FILE"
             )
+            lbl_embed = QLabel(translate("Config", "Embedding Input (.h5):"))
+            self._label_column.append(lbl_embed)
+            layout.addRow(lbl_embed, embed_container)
+            self.labels["EMBED_FILE"] = lbl_embed
+            self.inputs["EMBED_FILE"] = self.cb_embed
 
-            # --- Rest of Inputs ---
-            # Use NoScrollComboBox here to prevent accidental scroll wheel changes
+            # --- Alignment Score Mode & Normalization Mode ---
             self.cb_score_mode = NoScrollComboBox()
-            # Its options name their algorithms. At its narrowest it keeps
-            # about four characters, so the row is no wider than when they
-            # read just "global" and "local". Set before anything measures
-            # it: a combo box keeps the minimum width it first works out.
             self.cb_score_mode.setMinimumContentsLength(4)
             add_combo_options(self.cb_score_mode, ["global", "local"], [
                 translate("Config", "global (Needleman-Wunsch)", "alignment score mode"),
                 translate("Config", "local (Smith-Waterman)", "alignment score mode"),
             ])
             select_combo_value(self.cb_score_mode, str(globals().get("ALIGNMENT_SCORE", "global")))
-            
+
             self.cb_norm_mode = NoScrollComboBox()
-            # Its modes have long names; at its narrowest it keeps about six
-            # characters. Set before anything measures it: a combo box keeps
-            # the minimum width it first works out.
             self.cb_norm_mode.setMinimumContentsLength(6)
             score_label = QLabel(translate("Config", "Alignment Score Mode:"))
             norm_label = QLabel(translate("Config", "Normalization Mode:"))
+            score_field = self._wrap_with_override_badge("ALIGNMENT_SCORE", self.cb_score_mode)
+            norm_field = self._wrap_with_override_badge("NORM_MODE", self.cb_norm_mode)
             mode_container = self._make_field_group(
-                [(score_label, self.cb_score_mode), (norm_label, self.cb_norm_mode)],
+                [(score_label, score_field), (norm_label, norm_field)],
                 name="alignmentModeRow", equal_fields=True,
             )
             layout.addRow(mode_container)
@@ -3707,18 +4889,18 @@ if __name__ == "__main__":
             self.inputs["ALIGNMENT_SCORE"] = self.cb_score_mode
             self.labels["NORM_MODE"] = norm_label
             self.inputs["NORM_MODE"] = self.cb_norm_mode
-            
+
             self.cb_score_mode.currentTextChanged.connect(self.update_norm_mode_options)
             self.update_norm_mode_options()
-            
+
             initial_norm = str(globals().get("NORM_MODE", "alignment_length"))
             if combo_value(self.cb_score_mode) == "local" and initial_norm == "alignment_length":
                 initial_norm = "longer_sequence"
             select_combo_value(self.cb_norm_mode, initial_norm)
-            
+
+            # --- Alignment Reference ID & Alignment Offset ---
             ref_val = globals().get("ALIGNMENT_REFERENCE", "")
             self.line_ref = QLineEdit("" if ref_val in [None, "None"] else str(ref_val))
-            # The first column narrows before the others (aligned_column_widths).
             self.line_ref.setProperty("minimumCharacters", 8)
 
             ref_container = QWidget()
@@ -3733,9 +4915,10 @@ if __name__ == "__main__":
                 offset_value = 0
             self.spin_alignment_offset.setValue(offset_value)
             self.spin_alignment_offset.setAccelerated(True)
-            # Room for a sign and a few digits, not the whole range. A minimum
-            # rather than a fixed width, so it spans the row once the fields stack.
             self.spin_alignment_offset.minimum_text = "-000"
+            self.spin_alignment_offset.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
 
             self.spin_min_occ = NoScrollDoubleSpinBox()
             self.spin_min_occ.setDecimals(2)
@@ -3746,30 +4929,7 @@ if __name__ == "__main__":
 
             lbl_min_occ = QLabel(translate("Config", "Min Occupancy %:"))
 
-            ref_label = QLabel(translate("Config", "Alignment Reference ID:"))
-            self._make_field_group(
-                [(ref_label, self.line_ref),
-                 (self.lbl_alignment_offset, self.spin_alignment_offset)],
-                parent=ref_container, name="alignmentReferenceRow",
-                trailing=True, control_stretches=(1, 0),
-            )
-            layout.addRow(ref_container)
-            self.labels["ALIGNMENT_REFERENCE"] = ref_label
-            self.inputs["ALIGNMENT_REFERENCE"] = self.line_ref
-            self.labels["ALIGNMENT_OFFSET"] = self.lbl_alignment_offset
-            self.inputs["ALIGNMENT_OFFSET"] = self.spin_alignment_offset
-            
-            # --- Layout Method, UMAP and PaCMAP Controls ---
-            # The Layout Method dropdown ends the filter row. SSN is the physics layout; UMAP and
-            # PaCMAP are the manifold ones. It stands for UMAP_MODE and LAYOUT_METHOD together
-            # (see layout_choice), and remembers the manifold method for while SSN is chosen.
-
-            umap_mode_val = globals().get("UMAP_MODE", False)
-            if isinstance(umap_mode_val, str):
-                umap_mode_val = umap_mode_val.lower() in ['true', '1', 't', 'y', 'yes']
-            saved_method = str(globals().get("LAYOUT_METHOD") or "umap")
-            self._manifold_method = saved_method if saved_method in MANIFOLD_METHODS else "umap"
-            
+            # --- UMAP and PaCMAP Controls ---
             lbl_k = QLabel(translate("Config", "UMAP Nearest Neighbors:"))
             lbl_md = QLabel(translate("Config", "Min Distance:"))
             lbl_pk = QLabel(translate("Config", "PaCMAP Nearest Neighbors:"))
@@ -3811,25 +4971,22 @@ if __name__ == "__main__":
             ):
                 spinbox.setFixedHeight(input_spinbox_height)
 
-            self.cb_layout_method = NoScrollComboBox()
-            # Its longest choice is PaCMAP, and it keeps room for all of it however narrow the row
-            # gets. Set before anything measures it: a combo box keeps the minimum width it first
-            # works out.
-            self.cb_layout_method.setMinimumContentsLength(LAYOUT_METHOD_MINIMUM_CHARACTERS)
-            add_combo_options(self.cb_layout_method, list(LAYOUT_CHOICES), [
-                layout_method_names()[choice] for choice in LAYOUT_CHOICES
-            ])
-            select_combo_value(self.cb_layout_method, layout_choice(umap_mode_val, self._manifold_method))
+            ref_label = QLabel(translate("Config", "Alignment Reference ID:"))
+            ref_field = self._wrap_with_override_badge("ALIGNMENT_REFERENCE", self.line_ref)
+            offset_field = self._wrap_with_override_badge(
+                "ALIGNMENT_OFFSET", self.spin_alignment_offset, fixed_height=input_spinbox_height
+            )
+            self._make_field_group(
+                [(ref_label, ref_field), (self.lbl_alignment_offset, offset_field)],
+                parent=ref_container, name="alignmentReferenceRow",
+                equal_fields=True,
+            )
+            layout.addRow(ref_container)
+            self.labels["ALIGNMENT_REFERENCE"] = ref_label
+            self.inputs["ALIGNMENT_REFERENCE"] = self.line_ref
+            self.labels["ALIGNMENT_OFFSET"] = self.lbl_alignment_offset
+            self.inputs["ALIGNMENT_OFFSET"] = self.spin_alignment_offset
 
-            self.cb_layout_method.currentIndexChanged.connect(self._layout_choice_changed)
-            self.spin_umap_k.valueChanged.connect(self.update_live_validators)
-            self.spin_pacmap_k.valueChanged.connect(self.update_live_validators)
-            self.labels["LAYOUT_METHOD"] = QLabel(translate("Config", "Layout Method:"))
-
-            # One widget, two settings: the dropdown is "LAYOUT_METHOD" here, and the
-            # settings readers and writers (collect_data, the profile and carry-over
-            # methods) give UMAP_MODE and LAYOUT_METHOD their values from it.
-            self.inputs["LAYOUT_METHOD"] = self.cb_layout_method
             self.inputs["UMAP_NEIGHBORS"] = self.spin_umap_k
             self.inputs["UMAP_MIN_DIST"] = self.spin_umap_md
             self.inputs["PACMAP_NEIGHBORS"] = self.spin_pacmap_k
@@ -3843,8 +5000,6 @@ if __name__ == "__main__":
             self.spin_thresh.setSingleStep(0.1)
             self.spin_thresh.setSpecialValueText(" ")
             self.spin_thresh.setOptionalValue(globals().get("SIMILARITY_THRESHOLD"))
-            # The first column narrows before the others (aligned_column_widths);
-            # at its narrowest this shows a threshold to three decimals.
             self.spin_thresh.minimum_text = "0.000"
 
             self.spin_top = OptionalNoScrollDoubleSpinBox(-0.01, 1.0)
@@ -3902,8 +5057,13 @@ if __name__ == "__main__":
             self.btn_switch_edge_filter.setFixedWidth(switch_width)
             self.btn_switch_edge_filter.clicked.connect(self._toggle_edge_filter_mode)
 
+            edge_badge = OverrideBadge("SIMILARITY_THRESHOLD", parent=edge_filter_control)
+            self._register_override_badge("SIMILARITY_THRESHOLD", edge_badge)
+            self._register_override_badge("TOP_EDGE_PERCENT", edge_badge)
+
             edge_filter_layout.addWidget(self._ssn_edge_spin_stack, 1)
             edge_filter_layout.addWidget(self.btn_switch_edge_filter)
+            edge_filter_layout.addWidget(edge_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
             # UMAP keeps both its inputs side by side inside the first column so Min
             # Occupancy % stays available in the second column across every layout method.
@@ -3912,10 +5072,23 @@ if __name__ == "__main__":
             umap_filter_layout = QHBoxLayout(umap_filter_control)
             umap_filter_layout.setContentsMargins(0, 0, 0, 0)
             umap_filter_layout.setSpacing(6)
+            badge_umap_k = self._register_override_badge(
+                "UMAP_NEIGHBORS", OverrideBadge("UMAP_NEIGHBORS", parent=umap_filter_control)
+            )
+            badge_umap_md = self._register_override_badge(
+                "UMAP_MIN_DIST", OverrideBadge("UMAP_MIN_DIST", parent=umap_filter_control)
+            )
             umap_filter_layout.addWidget(self.spin_umap_k, 1)
+            umap_filter_layout.addWidget(badge_umap_k, 0, Qt.AlignmentFlag.AlignVCenter)
             umap_filter_layout.addSpacing(6)
             umap_filter_layout.addWidget(lbl_md)
             umap_filter_layout.addWidget(self.spin_umap_md, 1)
+            umap_filter_layout.addWidget(badge_umap_md, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            pacmap_filter_control = self._wrap_with_override_badge(
+                "PACMAP_NEIGHBORS", self.spin_pacmap_k, fixed_height=input_spinbox_height
+            )
+            pacmap_filter_control.setObjectName("pacmapFilterControl")
 
             filter_container = QWidget()
             filter_container.setObjectName("wrapper")
@@ -3930,80 +5103,51 @@ if __name__ == "__main__":
 
             self._filter_control_stack = CurrentPageStackedWidget()
             self._filter_control_stack.setFixedHeight(input_spinbox_height)
-            for control_widget in (edge_filter_control, umap_filter_control, self.spin_pacmap_k):
+            for control_widget in (edge_filter_control, umap_filter_control, pacmap_filter_control):
                 self._filter_control_stack.addWidget(control_widget)
 
             self._input_mode_stacks = [self._filter_label_stack, self._filter_control_stack]
 
+            min_occ_field = self._wrap_with_override_badge(
+                "FILTER_MIN_OCCUPANCY", self.spin_min_occ, fixed_height=input_spinbox_height
+            )
             self._make_field_group(
                 [(self._filter_label_stack, self._filter_control_stack),
-                 (lbl_min_occ, self.spin_min_occ),
-                 (self.labels["LAYOUT_METHOD"], self.cb_layout_method)],
+                 (lbl_min_occ, min_occ_field)],
                 parent=filter_container, name="filterRow",
-                trailing=True, control_stretches=(1, 1, 0),
+                equal_fields=True,
             )
             layout.addRow(filter_container)
 
-            # Coordinate all three rows:
-            # - Row 0 (alignmentModeRow): [Col 1, Col 2 + gap + Col 3]
-            # - Row 1 (alignmentReferenceRow): [Col 1 + gap + Col 2, Col 3]
-            # - Row 2 (filterRow): [Col 1, Col 2, Col 3]
-            aligned_rows = [mode_container.layout(), ref_container.layout(),
-                            filter_container.layout()]
+            # Coordinate all three below-divider rows into two cleanly aligned columns:
+            # - Row 0 (alignmentModeRow): [Alignment Score Mode, Normalization Mode]
+            # - Row 1 (alignmentReferenceRow): [Alignment Reference ID, Alignment Offset]
+            # - Row 2 (filterRow): [Edge/Manifold Filter, Min Occupancy %]
+            aligned_rows = [
+                mode_container.layout(),
+                ref_container.layout(),
+                filter_container.layout(),
+            ]
             self._aligned_input_rows = aligned_rows
-            # Column 1's labels join the window's shared label column (_align_label_column).
-            # Column 2's labels (Normalization Mode and Min Occupancy %) match here.
-            middle_label_width = max(
-                row._label_width(row.pairs[1][0]) for row in (aligned_rows[0], aligned_rows[2])
+            right_label_width = max(
+                row._label_width(row.pairs[1][0]) for row in aligned_rows
             )
-            for row in (aligned_rows[0], aligned_rows[2]):
-                row.pairs[1][0].setFixedWidth(middle_label_width)
-            # Column 3 holds Alignment Offset (row 1, pair 1) and Layout Method (row 2, pair 2).
-            # Their labels share one width and their fields share one width, so the labels start at
-            # one x and the fields share a left edge: each field is as wide as the wider minimum,
-            # which is the dropdown's, the room PaCMAP needs.
-            last_pairs = (
-                (aligned_rows[1], aligned_rows[1].pairs[1]),
-                (aligned_rows[2], aligned_rows[2].pairs[2]),
-            )
-            last_label_width = max(row._label_width(pair[0]) for row, pair in last_pairs)
-            last_control_width = max(row._minimum(pair[1]).width() for row, pair in last_pairs)
-            for _row, pair in last_pairs:
-                pair[0].setFixedWidth(last_label_width)
+            for row in aligned_rows:
+                row.pairs[1][0].setFixedWidth(right_label_width)
 
-            def aligned_column_widths(width, *, row_index):
+            def aligned_column_widths(width):
                 gap = CONFIG_FIELD_HORIZONTAL_SPACING
-                first_min = max(
-                    aligned_rows[0]._column_minima()[0],
-                    aligned_rows[2]._column_minima()[0],
-                )
-                middle_min = aligned_rows[2]._column_minima()[1]
-                last = last_label_width + gap + last_control_width
-                # The right part holds Min Occupancy % and the fixed final column,
-                # or the normalization mode spanning both.
-                right_min = max(middle_min + gap + last,
-                                aligned_rows[0]._column_minima()[1])
-                ref_min = aligned_rows[1]._column_minima()[0]
-                total_min = max(first_min + gap + right_min, ref_min + gap + last)
+                first_min = max(row._column_minima()[0] for row in aligned_rows)
+                second_min = max(row._column_minima()[1] for row in aligned_rows)
+                total_min = first_min + gap + second_min
                 if width is None:
                     return total_min
-                # Give the first column half the usable width while both halves
-                # fit. Narrower, the first column gives way, down to its own
-                # minimum, and the right part keeps its minimum.
-                first = max(first_min, min((width - gap) // 2, width - gap - right_min))
-                remainder = width - gap - first
-                middle = remainder - gap - last
-                if row_index == 0:
-                    return [first, remainder]
-                if row_index == 1:
-                    return [first + gap + middle, last]
-                return [first, middle, last]
+                first = max(first_min, min((width - gap) // 2, width - gap - second_min))
+                return [first, width - gap - first]
 
-            for index, row in enumerate(aligned_rows):
-                row.column_width_provider = (
-                    lambda width, row_index=index:
-                    aligned_column_widths(width, row_index=row_index)
-                )
+            for row in aligned_rows:
+                row.column_width_provider = aligned_column_widths
+                row.stack_peers = aligned_rows
                 row.invalidate()
 
             self.labels["SIMILARITY_THRESHOLD"] = lbl_thresh
@@ -4024,7 +5168,7 @@ if __name__ == "__main__":
                 else EDGE_FILTER_MODE_THRESHOLD
             )
             self._apply_edge_filter_mode_ui()
-            
+
             # The statistics button spans the field column under the edge filters.
             btn_container = QWidget()
             btn_lay = QHBoxLayout(btn_container)
@@ -4037,88 +5181,7 @@ if __name__ == "__main__":
             btn_lay.addWidget(self.btn_stats, 1)
             layout.addRow("", btn_container)
 
-            self.cache_file_separator = self._add_padded_separator(
-                layout, "cache_file_separator"
-            )
-
-            # --- Target Cache Tracker & Folder Button ---
-            cache_container = QWidget()
-            cache_lay = QHBoxLayout(cache_container)
-            cache_lay.setContentsMargins(0, 0, 0, 0)
-            
-            self.lbl_cache_tracker = QLabel(translate("Config", "Target Folder: None"))
-            set_role(self.lbl_cache_tracker, "subtle")
-            self.lbl_cache_tracker.setWordWrap(False)
-            self.lbl_cache_tracker.setMinimumWidth(0)
-            self.lbl_cache_tracker.setSizePolicy(
-                QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
-            )
-            
-            self.btn_open_cache = icon_button("folder-open", translate("Config", "Open Target Cache Folder"))
-            self.btn_open_cache.setFixedWidth(30)
-            
-            def open_cache_folder(checked):
-                import os
-
-                # Exclusively open the parent directory
-                dir_input = self.inputs.get("SAVED_LAYOUT_DIR")
-                path = dir_input.text() if dir_input else globals().get("SAVED_LAYOUT_DIR", os.path.join("Cache_Files", "Saved_Layouts"))
-
-                abs_path = str(self._absolute_project_path(path))
-                os.makedirs(abs_path, exist_ok=True)
-                Desktop_Open.open_path(abs_path)
-                
-            self.btn_open_cache.clicked.connect(open_cache_folder)
-            
-            cache_lay.addWidget(self.lbl_cache_tracker, 1)
-            cache_lay.addWidget(self.btn_open_cache)
-            target_cache_label = QLabel(translate("Config", "Target Cache:"))
-            self._label_column.append(target_cache_label)
-            layout.addRow(target_cache_label, cache_container)
-            self.labels["TARGET_CACHE"] = target_cache_label
-
-            # Cache dropdown, conditional new-cache name, and folder button.
-            target_container = QWidget()
-            target_container.setObjectName("wrapper")
-            target_lay = ResponsiveSelectorLayout(target_container)
-            target_lay.setContentsMargins(0, 0, 0, 0)
-
-            self.cb_cache_file = DynamicComboBox(self._refresh_cache_file_combo)
-            self.cb_cache_file.setEnabled(False)
-
-            self.line_new_cache = QLineEdit()
-            self.line_new_cache.setVisible(False)
-            self.line_new_cache.setEnabled(False)
-            
-            self.btn_open_target_folder = icon_button("folder-open", translate("Config", "Open Specific Target Folder"))
-            self.btn_open_target_folder.setFixedWidth(30)
-            self.btn_open_target_folder.setEnabled(False)  # Greyed out by default
-            
-            def open_target_folder(checked):
-                import os
-
-                path = getattr(self, 'current_cache_folder', None)
-                if path and os.path.exists(path):
-                    abs_path = os.path.abspath(path)
-                    Desktop_Open.open_path(abs_path)
-                    
-            self.btn_open_target_folder.clicked.connect(open_target_folder)
-
-            target_lay.addWidget(self.cb_cache_file, 1)
-            target_lay.addWidget(self.line_new_cache, 1)
-            target_lay.addWidget(self.btn_open_target_folder)
-            
-            layout.addRow(translate("Config", "Selected Cache File:"), target_container)
-            self.labels["TARGET_CACHE_FILE"] = layout.labelForField(target_container)
-            self._label_column.append(self.labels["TARGET_CACHE_FILE"])
-            self.inputs["TARGET_CACHE_FILE"] = self.cb_cache_file
-            self.inputs["NEW_CACHE_NAME"] = self.line_new_cache
-            
-            # Hook up the toggle switch
-            self.cb_cache_file.currentIndexChanged.connect(self._toggle_new_cache_input)
-            self.cb_cache_file.activated.connect(self._cache_file_activated)
-
-            self._add_scroll_tab(tab, translate("Config", "Inputs && Outputs"))
+            self._add_scroll_tab(tab, translate("Config", "Inputs && Layout"))
             
         def uses_manifold_layout(self):
             """True while the Layout Method dropdown says UMAP or PaCMAP, false for SSN (UMAP_MODE)."""
@@ -4143,7 +5206,8 @@ if __name__ == "__main__":
             self._edge_filter_mode = mode
             self._apply_edge_filter_mode_ui()
             if update:
-                self.update_live_validators()
+                self._update_filter_controls_state()
+                self._on_cache_bound_field_changed()
 
         def _toggle_edge_filter_mode(self):
             next_mode = (
@@ -4216,15 +5280,10 @@ if __name__ == "__main__":
             if hasattr(self, 'lbl_alignment_offset'):
                 self.lbl_alignment_offset.setEnabled(has_reference)
 
-        def update_live_validators(self):
-            has_fasta = bool(self.cb_fasta.currentText().strip())
-            has_hdf5 = bool(self.cb_hdf5.currentText().strip())
-            self._update_reference_controls()
-            self._cancel_statistics_if_inputs_changed()
-            self._update_statistics_button()
-
+        def _update_filter_controls_state(self):
+            """Synchronize the edge/manifold filter controls and Physics tab visibility."""
             # "is_umap" means a manifold layout (UMAP or PaCMAP) instead of SSN's physics.
-            is_umap = hasattr(self, 'cb_layout_method') and self.uses_manifold_layout()
+            is_umap = hasattr(self, "cb_layout_method") and self.uses_manifold_layout()
             is_pacmap = is_umap and combo_value(self.cb_layout_method) == "pacmap"
             is_top_edge = (
                 getattr(self, "_edge_filter_mode", EDGE_FILTER_MODE_THRESHOLD)
@@ -4262,25 +5321,23 @@ if __name__ == "__main__":
                 physics_selector is None
                 or combo_value(physics_selector) != "(default)"
             )
-            if hasattr(self, 'cb_layout_device'):
+            if hasattr(self, "cb_layout_device"):
                 self.cb_layout_device.setEnabled(
-                    physics_profile_editable
-                    and not is_umap
+                    physics_profile_editable and not is_umap
                 )
             if "LAYOUT_DEVICE_SELECTION" in self.labels:
                 self.labels["LAYOUT_DEVICE_SELECTION"].setEnabled(
-                    physics_profile_editable
-                    and not is_umap
+                    physics_profile_editable and not is_umap
                 )
-            
-            if hasattr(self, 'spin_thresh') and hasattr(self, 'spin_top'):
+
+            if hasattr(self, "spin_thresh") and hasattr(self, "spin_top"):
                 thresh_enabled = not is_umap and not is_top_edge
                 top_edge_enabled = not is_umap and is_top_edge
 
                 self.spin_thresh.setEnabled(thresh_enabled)
                 self.spin_top.setEnabled(top_edge_enabled)
 
-                if hasattr(self, 'btn_switch_edge_filter'):
+                if hasattr(self, "btn_switch_edge_filter"):
                     self.btn_switch_edge_filter.setEnabled(not is_umap)
 
                 if "SIMILARITY_THRESHOLD" in self.labels:
@@ -4288,19 +5345,23 @@ if __name__ == "__main__":
                 if "TOP_EDGE_PERCENT" in self.labels:
                     self.labels["TOP_EDGE_PERCENT"].setEnabled(top_edge_enabled)
 
-            if hasattr(self, 'tabs') and self.tabs.count() > 2:
-                if is_umap and self.tabs.currentIndex() == 2:
-                    self.tabs.setCurrentIndex(0)
-                self.tabs.setTabVisible(2, not is_umap)
-                self.tabs.setTabEnabled(2, True)
-            
-            if hasattr(self, 'btn_check'):
+            if hasattr(self, "tabs") and self.tabs.count() > PHYSICS_TAB_INDEX:
+                if is_umap and self.tabs.currentIndex() == PHYSICS_TAB_INDEX:
+                    self.tabs.setCurrentIndex(INPUTS_TAB_INDEX)
+                self.tabs.setTabVisible(PHYSICS_TAB_INDEX, not is_umap)
+                self.tabs.setTabEnabled(PHYSICS_TAB_INDEX, True)
+
+        def update_live_validators(self):
+            has_fasta = bool(self.cb_fasta.currentText().strip())
+            has_hdf5 = bool(self.cb_hdf5.currentText().strip())
+            self._update_reference_controls()
+            self._cancel_statistics_if_inputs_changed()
+            self._update_statistics_button()
+            self._update_filter_controls_state()
+
+            if hasattr(self, "btn_check"):
                 self.btn_check.setEnabled(has_fasta and has_hdf5)
-            
-            # Keep cache status on one compact line and refresh manifest discovery.
-            self.lbl_cache_tracker.setWordWrap(False) 
-            self.lbl_cache_tracker.setMinimumHeight(0)
-            self.lbl_cache_tracker.setMaximumHeight(30)
+
             self._request_cache_discovery()
 
         def _statistics_inputs(self):
@@ -4661,7 +5722,10 @@ if __name__ == "__main__":
             cb_layout_device.setCurrentIndex(saved_index)
             lbl_layout_device = QLabel(translate("Config", "Layout Device:"))
             self._label_column.append(lbl_layout_device)
-            form_layout.addRow(lbl_layout_device, cb_layout_device)
+            layout_device_field = self._wrap_with_override_badge(
+                "LAYOUT_DEVICE_SELECTION", cb_layout_device
+            )
+            form_layout.addRow(lbl_layout_device, layout_device_field)
             self.inputs["LAYOUT_DEVICE_SELECTION"] = cb_layout_device
             self.labels["LAYOUT_DEVICE_SELECTION"] = lbl_layout_device
             self.cb_layout_device = cb_layout_device
@@ -4690,25 +5754,27 @@ if __name__ == "__main__":
                 except: val = s["default"]
                 
                 sc = s["scale"]
-                sl.setMinimum(int(s["min"] * sc))
-                sl.setMaximum(int(s["max"] * sc))
+                sl.setMinimum(int(round(s["min"] * sc)))
+                sl.setMaximum(int(round(s["max"] * sc)))
                 
                 box = NoScrollDoubleSpinBox()
                 box.setRange(-999999.0, 999999.0)
                 box.setDecimals(s["decimals"])
                 box.setFixedWidth(70)
                 
-                sl.setValue(int(val * sc))
+                sl.setValue(int(round(val * sc)))
                 box.setValue(val)
                 
                 sl.valueChanged.connect(lambda v, b=box, scale=sc: b.setValue(v / scale))
-                box.valueChanged.connect(lambda v, s=sl, scale=sc: s.setValue(int(v * scale)))
+                box.valueChanged.connect(lambda v, s=sl, scale=sc: s.setValue(int(round(v * scale))))
 
                 sl.setTickPosition(QSlider.TickPosition.TicksBelow)
                 sl.setTickInterval(s["tick"])
 
+                badge = self._register_override_badge(key, OverrideBadge(key, parent=ui_element))
                 h_lay.addWidget(sl)
                 h_lay.addWidget(box)
+                h_lay.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
                 lbl = QLabel(s["label"])
                 physics_slider_controls[key] = (lbl, ui_element)
@@ -4776,8 +5842,12 @@ if __name__ == "__main__":
             dt_field_layout = QHBoxLayout(dt_field)
             dt_field_layout.setContentsMargins(0, 0, 0, 0)
             dt_field_layout.setSpacing(CONFIG_FIELD_HORIZONTAL_SPACING)
+            dt_badge = OverrideBadge("DT", parent=dt_field)
+            self._register_override_badge("DT", dt_badge)
+            self._register_override_badge("AUTO_DT", dt_badge)
             dt_field_layout.addWidget(btn_auto_dt)
             dt_field_layout.addWidget(le_dt)
+            dt_field_layout.addWidget(dt_badge, 0, Qt.AlignmentFlag.AlignVCenter)
             le_dt.setProperty(
                 "sharedCellWidth", btn_auto_dt.width() + dt_field_layout.spacing()
             )
@@ -4786,26 +5856,29 @@ if __name__ == "__main__":
             le_steps = QLineEdit(str(globals().get("MAX_STEPS", 10000)))
             self.inputs["MAX_STEPS"] = le_steps
             self.labels["MAX_STEPS"] = lbl_steps
+            steps_field = self._wrap_with_override_badge("MAX_STEPS", le_steps)
 
             convergence_grid.addWidget(lbl_dt, 0, 0)
             convergence_grid.addWidget(dt_field, 0, 2)
             convergence_grid.addWidget(lbl_steps, 0, 4)
-            convergence_grid.addWidget(le_steps, 0, 6)
+            convergence_grid.addWidget(steps_field, 0, 6)
 
             lbl_rmsd = QLabel(translate("Config", "RMSD Threshold:"))
             le_rmsd = QLineEdit(str(globals().get("RMSD_THRESHOLD", 0.0001)))
             self.inputs["RMSD_THRESHOLD"] = le_rmsd
             self.labels["RMSD_THRESHOLD"] = lbl_rmsd
+            rmsd_field = self._wrap_with_override_badge("RMSD_THRESHOLD", le_rmsd)
 
             lbl_drop = QLabel(translate("Config", "Min % Drop Threshold:"))
             le_drop = QLineEdit(str(globals().get("PERCENTAGE_DROP_THRESHOLD", 0.1)))
             self.inputs["PERCENTAGE_DROP_THRESHOLD"] = le_drop
             self.labels["PERCENTAGE_DROP_THRESHOLD"] = lbl_drop
+            drop_field = self._wrap_with_override_badge("PERCENTAGE_DROP_THRESHOLD", le_drop)
 
             convergence_grid.addWidget(lbl_rmsd, 1, 0)
-            convergence_grid.addWidget(le_rmsd, 1, 2)
+            convergence_grid.addWidget(rmsd_field, 1, 2)
             convergence_grid.addWidget(lbl_drop, 1, 4)
-            convergence_grid.addWidget(le_drop, 1, 6)
+            convergence_grid.addWidget(drop_field, 1, 6)
             form_layout.addRow(self._responsive_grid_rows(convergence_grid, "convergence"))
 
             # --- 4. RMSD Window logscale slider + spinbox (10 to 1000) ---
@@ -4834,6 +5907,7 @@ if __name__ == "__main__":
                 box_window.blockSignals(True)
                 box_window.setValue(val)
                 box_window.blockSignals(False)
+                self._on_cache_bound_field_changed()
                 
             def on_box_changed(val):
                 x = val_to_slider(val)
@@ -4852,8 +5926,12 @@ if __name__ == "__main__":
             ui_window.setObjectName("wrapper")
             h_lay_window = QHBoxLayout(ui_window)
             h_lay_window.setContentsMargins(0, 0, 0, 0)
+            badge_window = self._register_override_badge(
+                "RMSD_WINDOW", OverrideBadge("RMSD_WINDOW", parent=ui_window)
+            )
             h_lay_window.addWidget(sl_window)
             h_lay_window.addWidget(box_window)
+            h_lay_window.addWidget(badge_window, 0, Qt.AlignmentFlag.AlignVCenter)
             
             lbl_window = QLabel(translate("Config", "RMSD Window:"))
             self._label_column.append(lbl_window)
@@ -4867,11 +5945,16 @@ if __name__ == "__main__":
             prog_field = QWidget()
             prog_field.setObjectName("wrapper")
             prog_field.setMinimumHeight(cb_prog.height())
+            prog_field.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             prog_field_layout = QHBoxLayout(prog_field)
             prog_field_layout.setContentsMargins(0, 0, 0, 0)
+            prog_field_layout.setSpacing(6)
+            badge_prog = self._register_override_badge(
+                "ENABLE_PROGRESSIVE_SIMULATION",
+                OverrideBadge("ENABLE_PROGRESSIVE_SIMULATION", parent=prog_field),
+            )
             prog_field_layout.addWidget(cb_prog)
-            prog_field_layout.addStretch()
-            prog_field.setFixedWidth(cb_prog.width())
+            prog_field_layout.addWidget(badge_prog, 0, Qt.AlignmentFlag.AlignVCenter)
             self.inputs["ENABLE_PROGRESSIVE_SIMULATION"] = cb_prog
             self.labels["ENABLE_PROGRESSIVE_SIMULATION"] = lbl_prog
             
@@ -4896,6 +5979,7 @@ if __name__ == "__main__":
             select_combo_value(cb_geom, initial_geom)
             self.inputs["PACKING_GEOMETRY"] = cb_geom
             self.labels["PACKING_GEOMETRY"] = lbl_geom
+            geom_field = self._wrap_with_override_badge("PACKING_GEOMETRY", cb_geom)
 
             # Packing Grid Size Slider (Logarithmic Scale)
             pgs_widget = QWidget()
@@ -4930,6 +6014,7 @@ if __name__ == "__main__":
                 val = math.exp(pct_val * math.log(200.0))
                 box_pgs.setValue(round(val, 1))
                 box_pgs.blockSignals(False)
+                self._on_cache_bound_field_changed()
                 
             def update_from_box(v):
                 sl_pgs.blockSignals(True)
@@ -4941,8 +6026,12 @@ if __name__ == "__main__":
             sl_pgs.valueChanged.connect(update_from_slider)
             box_pgs.valueChanged.connect(update_from_box)
             
+            badge_pgs = self._register_override_badge(
+                "PACKING_GRID_SIZE", OverrideBadge("PACKING_GRID_SIZE", parent=pgs_widget)
+            )
             pgs_layout.addWidget(sl_pgs)
             pgs_layout.addWidget(box_pgs)
+            pgs_layout.addWidget(badge_pgs, 0, Qt.AlignmentFlag.AlignVCenter)
             
             lbl_pgs = QLabel(translate("Config", "Packing Grid Size:"))
             self.inputs["PACKING_GRID_SIZE"] = box_pgs
@@ -4960,7 +6049,7 @@ if __name__ == "__main__":
             packing_controls_grid.addWidget(lbl_prog, 0, 0)
             packing_controls_grid.addWidget(prog_field, 0, 2)
             packing_controls_grid.addWidget(lbl_geom, 0, 4)
-            packing_controls_grid.addWidget(cb_geom, 0, 6)
+            packing_controls_grid.addWidget(geom_field, 0, 6)
             packing_controls_grid.addWidget(lbl_pgs, 0, 8)
             packing_controls_grid.addWidget(pgs_widget, 0, 10)
             packing_controls_grid.setRowMinimumHeight(0, cb_prog.height())
@@ -5441,6 +6530,9 @@ if __name__ == "__main__":
             default_tabs = []
 
             for tab_id in TAB_PROFILE_SPECS:
+                if tab_id not in self.profile_selectors:
+                    custom_settings.update(tab_data[tab_id])
+                    continue
                 selection = combo_value(self.profile_selectors[tab_id])
                 if selection == "(custom)":
                     custom_settings.update(tab_data[tab_id])
@@ -5513,7 +6605,7 @@ if __name__ == "__main__":
         def _selected_new_cache_filename(self):
             if not self._new_cache_selected():
                 raise ValueError(translate(
-                    "Config", "Layout settings can only be exported for (New Layout Cache)."
+                    "Config", "Layout settings can only be exported for New Layout."
                 ))
             cache_name = self.line_new_cache.text().strip()
             if not cache_name:
@@ -5681,6 +6773,14 @@ if __name__ == "__main__":
                 threshold_value, top_value = self._effective_edge_filter_values()
                 settings_data["SIMILARITY_THRESHOLD"] = threshold_value
                 settings_data["TOP_EDGE_PERCENT"] = top_value
+            if cache_mode == "existing":
+                overrides = self.collect_viewer_overrides(settings_data["TARGET_CACHE_PATH"])
+                if overrides:
+                    settings_data["CACHE_OVERRIDES"] = overrides
+                else:
+                    settings_data.pop("CACHE_OVERRIDES", None)
+            else:
+                settings_data.pop("CACHE_OVERRIDES", None)
             if not self.save_settings():
                 return
 

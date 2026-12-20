@@ -900,9 +900,11 @@ class EdgeFilterPersistenceTests(unittest.TestCase):
                         else:
                             self.assertEqual(win._effective_edge_filter_values(), (expected_thresh, None))
 
-                # Saving and reloading named profiles saves only the active filter and restores mode.
+                # Tab 1 (Inputs & Layout) has no Saved Config selector: saving persists
+                # only the active filter into viewer_settings_vr.json and reloading restores mode.
                 win = open_saved({"SIMILARITY_THRESHOLD": "0.6", "TOP_EDGE_PERCENT": "3.5"})
                 self.assertEqual(win.edge_filter_mode(), "top_edge_percent")
+                self.assertNotIn("inputs_outputs", win.profile_selectors)
                 globals_dict = win.save_settings.__globals__
                 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
                     root = Path(temp_dir, "profiles")
@@ -915,38 +917,29 @@ class EdgeFilterPersistenceTests(unittest.TestCase):
                         win.spin_top.setOptionalValue(3.5)
                         win._set_edge_filter_mode("top_edge_percent")
 
-                        selector = win.profile_selectors["inputs_outputs"]
-                        name_input = win.profile_name_inputs["inputs_outputs"]
-                        selector.setCurrentText("(new)")
-                        name_input.setText("top_profile")
                         self.assertTrue(win.save_settings())
-                        top_saved = json.loads((root / "inputs_outputs" / "top_profile.json").read_text(encoding="utf-8"))
+                        top_saved = json.loads(settings_path.read_text(encoding="utf-8"))
                         self.assertEqual(top_saved["TOP_EDGE_PERCENT"], "3.5")
                         self.assertEqual(top_saved["SIMILARITY_THRESHOLD"], "None")
 
-                        # Switch mode to similarity_threshold (0.6 still in memory) and save a second profile.
+                        reloaded_top = open_saved(top_saved)
+                        self.assertEqual(reloaded_top.edge_filter_mode(), "top_edge_percent")
+                        self.assertEqual(reloaded_top.spin_top.optionalValue(), 3.5)
+                        self.assertIsNone(reloaded_top.spin_thresh.optionalValue())
+
+                        # Switch mode to similarity_threshold (0.6 still in memory) and save again.
                         win.btn_switch_edge_filter.click()
                         self.assertEqual(win.edge_filter_mode(), "similarity_threshold")
                         self.assertEqual(win.spin_thresh.optionalValue(), 0.6)
-                        selector.setCurrentText("(new)")
-                        name_input.setText("score_profile")
                         self.assertTrue(win.save_settings())
-                        score_saved = json.loads((root / "inputs_outputs" / "score_profile.json").read_text(encoding="utf-8"))
+                        score_saved = json.loads(settings_path.read_text(encoding="utf-8"))
                         self.assertEqual(score_saved["SIMILARITY_THRESHOLD"], "0.6")
                         self.assertEqual(score_saved["TOP_EDGE_PERCENT"], "None")
 
-                        # Reloading each named profile switches mode cleanly.
-                        selector.setCurrentText("top_profile")
-                        app.processEvents()
-                        self.assertEqual(win.edge_filter_mode(), "top_edge_percent")
-                        self.assertEqual(win.spin_top.optionalValue(), 3.5)
-                        self.assertIsNone(win.spin_thresh.optionalValue())
-
-                        selector.setCurrentText("score_profile")
-                        app.processEvents()
-                        self.assertEqual(win.edge_filter_mode(), "similarity_threshold")
-                        self.assertEqual(win.spin_thresh.optionalValue(), 0.6)
-                        self.assertIsNone(win.spin_top.optionalValue())
+                        reloaded_score = open_saved(score_saved)
+                        self.assertEqual(reloaded_score.edge_filter_mode(), "similarity_threshold")
+                        self.assertEqual(reloaded_score.spin_thresh.optionalValue(), 0.6)
+                        self.assertIsNone(reloaded_score.spin_top.optionalValue())
 
                 # Carry-over (language/theme redraw) preserves active mode AND remembered inactive value.
                 win.spin_thresh.setOptionalValue(0.55)
@@ -975,7 +968,7 @@ class EdgeFilterPersistenceTests(unittest.TestCase):
                     target._cache_launch_allowed = True
                     target.current_cache_folder = str(Path(saved_dir) / "folder")
                     target.cb_cache_file.clear()
-                    target.cb_cache_file.addItem("(New Layout Cache)", None)
+                    target.cb_cache_file.addItem("New Layout", None)
                     target.line_new_cache.setText("version_00")
 
                 choose_layout(restored, "ssn")

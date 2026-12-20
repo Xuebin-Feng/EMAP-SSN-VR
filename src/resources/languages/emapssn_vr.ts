@@ -9,8 +9,88 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Folder containing the VR client (`EMAP-SSN-VR.exe`). Relative paths start in opt_vr.</source>
+        <source>(Ref: {reference}{offset})</source>
         <extracomment>Layout dimensionality is fixed: the VR viewer has no 2D mode, exactly as the desktop viewer has no 3D one. Settings that belong to the Python/VR client bridge. The desktop program has no equivalent, so they are declared here rather than in the shared schema. Settings the desktop viewer draws but the VR client does not. Keeping a control for them would invite tuning something with no effect: nothing in the VR runtime reads any of these, and no shared command does either. The bridge settings sit on the Visual Effects tab, so they share its profile group rather than forming one of their own.</extracomment>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Embedding:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>EFI alignment score</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Log10(E-Value)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Layout: {method} ({dims}D)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Min Occupancy {value}%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Min Distance {value}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Top {value}%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Score ≥ {value}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Spring {value}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Repulsion {value}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Damping {value}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Auto Step Size</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Step {value}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Seed {value}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>{count} nodes</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>{count} edges</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>No embedded session metadata.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Target folder: {folder} (not created yet)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>A new 3D workspace folder will be created when generating a layout.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Folder containing the VR client (`EMAP-SSN-VR.exe`). Relative paths start in opt_vr.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -74,7 +154,19 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Selects a pre-computed 3D layout coordinate cache file (`.h5`) from the cache directory.</source>
+        <source>3D workspace cache folder for the selected sequence set, network, and layout method.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Highlighted in the theme color when the workspace folder exists; click to open it. Greyed out until a layout is generated.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Selects a pre-computed 3D layout coordinate cache file (`.h5`) from the workspace cache folder.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Choosing an existing cache auto-fills the parameters below and on Simulation &amp; Physics; editing any parameter marks it with an override indicator.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -111,6 +203,44 @@
     </message>
     <message>
         <source>Directory where calculated 3D layout coordinate files and network metadata (`.h5`) are saved and loaded.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Overridden from cache (saved: {value})</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Top Edge %: {value}%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Similarity Threshold: {value}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Step Size: {value}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Open 3D Workspace Cache Folder
+Folder: {folder}
+Path: {path}
+Cached layouts: {count}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>3D Workspace Cache Folder (not created yet)
+Folder: {folder}
+Path: {path}
+A new 3D workspace folder will be created when generating a layout.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Open 3D Workspace Cache Folder</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Compatible Folder: {folder}</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

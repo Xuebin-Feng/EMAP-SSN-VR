@@ -96,6 +96,7 @@ VR_DEFAULTS = {
     "TARGET_CACHE_FILE": None,
     "SEQUENCE_SET": None,
     "INPUT_IS_EVALUE": False,
+    "CACHE_OVERRIDES": None,
 }
 
 _DIRECTORY_SUFFIX = "_DIR"
@@ -139,7 +140,10 @@ def _read_json(path):
     # desktop documents for callers that provide only shared settings.
     if stored.get("schema_version") is not None:
         try:
-            return decode_document(stored, "viewer", partial=True)
+            decoded = decode_document(stored, "viewer", partial=True)
+            if isinstance(stored.get("overrides"), dict):
+                decoded["CACHE_OVERRIDES"] = dict(stored["overrides"])
+            return decoded
         except ValueError as error:
             print(f"[Settings_VR] Ignoring unreadable settings document at {path}: {error}")
             return {}
@@ -213,6 +217,8 @@ def _coerce(key, value):
     type of the existing module global; the same rule is applied here against
     Viewer_State.DEFAULTS so both front ends agree on every value.
     """
+    if key == "CACHE_OVERRIDES":
+        return dict(value) if isinstance(value, dict) else None
     if key in _NULLABLE_NUMBERS:
         if value is None or (
             isinstance(value, str) and value.strip().lower() in _NULL_TOKENS

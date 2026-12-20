@@ -90,10 +90,10 @@ class ConfigWindowTests(unittest.TestCase):
         self.assertTrue(self.report["icon_loads"])
 
     def test_tabs_match_the_desktop_gui(self):
-        """The bridge settings live on Visual Effects, not a tab of their own."""
+        """Tab 2 and Tab 3 are swapped (cache-bound tabs first); VR bridge stays on Visual Effects."""
         self.assertEqual(
             self.report["tabs"],
-            ["Inputs && Outputs", "Visual Effects", "Simulation && Physics",
+            ["Inputs && Layout", "Simulation && Physics", "Visual Effects",
              "Directories"],
         )
 
@@ -139,9 +139,12 @@ class ConfigWindowTests(unittest.TestCase):
         self.assertFalse(self.report["has_histogram"])
 
     def test_saved_config_profiles_cover_every_tab(self):
-        for tab in ("inputs_outputs", "visual_effects", "simulation_physics",
-                    "directories"):
-            self.assertIn(tab, self.report["profile_tabs"], tab)
+        """Tab 1 (Inputs & Layout) has no Saved Config bar; Tabs 2, 3, and 4 keep theirs."""
+        self.assertNotIn("inputs_outputs", self.report["profile_tabs"])
+        self.assertEqual(
+            sorted(self.report["profile_tabs"]),
+            ["directories", "simulation_physics", "visual_effects"],
+        )
 
     def test_layout_dimensionality_is_not_a_control(self):
         """It follows from which viewer was opened, so it is never offered."""
@@ -291,7 +294,7 @@ class LayoutMethodTests(unittest.TestCase):
                 return {
                     "label_page": label_stack.currentWidget().text(),
                     "control_name": control_stack.currentWidget().objectName(),
-                    "is_pacmap_spin": control_stack.currentWidget() is window.spin_pacmap_k,
+                    "is_pacmap_spin": window.spin_pacmap_k.isVisibleTo(window),
                     "umap_visible": [
                         window.spin_umap_k.isVisibleTo(window),
                         window.spin_umap_md.isVisibleTo(window),
@@ -317,7 +320,8 @@ class LayoutMethodTests(unittest.TestCase):
                         key: [window.inputs[key].isEnabled(), window.labels[key].isEnabled()]
                         for key in keys
                     },
-                    "tab_visible": window.tabs.isTabVisible(2),
+                    "tab_visible": window.tabs.isTabVisible(1),
+                    "visuals_tab_visible": window.tabs.isTabVisible(2),
                     "dropdown_enabled": [combo.isEnabled(), window.labels["LAYOUT_METHOD"].isEnabled()],
                     "uses_manifold": window.uses_manifold_layout(),
                 }
@@ -404,9 +408,9 @@ class LayoutMethodTests(unittest.TestCase):
         self.assertEqual(report["stack_counts"], [4, 3])
         self.assertEqual(report["umap_min_dist_label"], "Min Distance:")
         self.assertEqual(report["pacmap_range"], [2, 50, 10])
-        self.assertEqual(report["label"], "Layout Method:")
+        self.assertEqual(report["label"], "Method:")
         self.assertEqual(report["profile_defaults"], [False, "umap", 10])
-        self.assertEqual(report["in_filter_row"], "filterRow")
+        self.assertEqual(report["in_filter_row"], "workspaceFastaRow")
         # The old UMAP switch and Clear button are gone.
         self.assertEqual(report["old_switch"], [False, False, False, False])
 
@@ -420,6 +424,7 @@ class LayoutMethodTests(unittest.TestCase):
         self.assertEqual(report["umap"]["control_name"], "umapFilterControl")
         self.assertEqual(report["umap"]["umap_visible"], [True, True])
         self.assertEqual(report["pacmap"]["label_page"], "PaCMAP Nearest Neighbors:")
+        self.assertEqual(report["pacmap"]["control_name"], "pacmapFilterControl")
         self.assertTrue(report["pacmap"]["is_pacmap_spin"])
         self.assertEqual(report["pacmap"]["umap_visible"], [False, False])
         # Returning to SSN restores Top Edge % mode, and switching returns to Similarity Threshold.
@@ -451,6 +456,8 @@ class LayoutMethodTests(unittest.TestCase):
         self.assertTrue(report["physics"]["tab_visible"])
         self.assertFalse(report["umap"]["tab_visible"])
         self.assertFalse(report["pacmap"]["tab_visible"])
+        for name in ("physics", "umap", "pacmap"):
+            self.assertTrue(report[name]["visuals_tab_visible"], name)
         self.assertEqual([report[name]["uses_manifold"] for name in ("physics", "umap", "pacmap")],
                          [False, True, True])
         # Min Occupancy % and the Layout Method dropdown stay visible and enabled in every mode.
@@ -496,10 +503,11 @@ class LayoutMethodTests(unittest.TestCase):
 
 
 class LayoutMethodColumnTests(unittest.TestCase):
-    """Alignment Offset and Layout Method share the last column of the aligned rows.
+    """Method: and Cache: share the aligned right column of the top workspace header rows.
 
-    Their labels start at one x, their fields share one left edge and one width, and the dropdown keeps room for
-    PaCMAP in full. Stacked, both span the row like the other fields.
+    Sequence Set and Network Edges Input dropdowns keep identical width and align vertically,
+    Method: and Cache: share one label x and one control left edge, and the Method dropdown keeps
+    room for PaCMAP in full.
     """
 
     @classmethod
@@ -516,37 +524,42 @@ class LayoutMethodColumnTests(unittest.TestCase):
             page = window.tabs.currentWidget().widget()
             x = lambda widget: widget.mapTo(page, QPoint(0, 0)).x()  # noqa: E731
             right = lambda widget: widget.mapTo(page, QPoint(widget.width(), 0)).x()  # noqa: E731
-            offset, offset_label = window.spin_alignment_offset, window.lbl_alignment_offset
             combo, combo_label = window.cb_layout_method, window.labels["LAYOUT_METHOD"]
+            cache_btn, cache_label = window.btn_open_target_folder, window.labels["TARGET_CACHE"]
+            fasta_row = window.findChild(QWidget, "workspaceFastaRow")
+            net_row = window.findChild(QWidget, "workspaceNetworkRow")
             reference = QComboBox(page)
             reference.addItem("PaCMAP")
             reference.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
             aligned = [window.findChild(QWidget, name) for name in
                        ("alignmentModeRow", "alignmentReferenceRow", "filterRow")]
             rows = []
-            for width in (1400, 1200, 1000, 800, 600, 1400):
+            for width in (1400, 1200, 1000, 800, 450, 1400):
                 resize_config_panel(window, app, width)
                 rows.append({
                     "width": width,
-                    "stacked": bool(offset.parentWidget().property("stacked")),
-                    "label_x": [x(offset_label), x(combo_label)],
-                    "label_widths": [offset_label.width(), combo_label.width()],
-                    "label_fits": [offset_label.width() >= offset_label.sizeHint().width(),
-                                   combo_label.width() >= combo_label.sizeHint().width()],
-                    "field_x": [x(offset), x(combo)],
-                    "field_widths": [offset.width(), combo.width()],
-                    "field_rights": [right(offset), right(combo), right(window.line_ref)],
+                    "stacked": bool(fasta_row.property("stacked")),
+                    "net_stacked": bool(net_row.property("stacked")),
+                    "label_x": [x(combo_label), x(cache_label)],
+                    "label_widths": [combo_label.width(), cache_label.width()],
+                    "label_fits": [combo_label.width() >= combo_label.sizeHint().width(),
+                                   cache_label.width() >= cache_label.sizeHint().width()],
+                    "field_x": [x(combo), x(cache_btn)],
+                    "combo_width": combo.width(),
+                    "file_x": [x(window.cb_fasta), x(window.cb_hdf5)],
+                    "file_widths": [window.cb_fasta.width(), window.cb_hdf5.width()],
+                    "file_rights": [right(window.cb_fasta), right(window.cb_hdf5)],
                     "dropdown_room": combo.width() >= reference.sizeHint().width(),
                 })
-            natural = max(QLabel(offset_label.text()).sizeHint().width(),
-                          QLabel(combo_label.text()).sizeHint().width())
+            natural = max(QLabel(combo_label.text()).sizeHint().width(),
+                          QLabel(cache_label.text()).sizeHint().width())
             facts = {
                 "label_natural": natural,
                 "contents_length": [combo.minimumContentsLength(), namespace["LAYOUT_METHOD_MINIMUM_CHARACTERS"]],
                 "minimum": combo.minimumSizeHint().width(),
                 "needed": reference.sizeHint().width(),
-                "offset_minimum": offset.minimumSizeHint().width(),
                 "full_layout_minimum": [row.layout()._wide_width() for row in aligned],
+                "ws_layout_minimum": [row.layout()._wide_width() for row in (fasta_row, net_row)],
             }
             window.resize(0, 850)
             window.main_split.setSizes([sum(window.main_split.sizes()), 0])
@@ -562,15 +575,16 @@ class LayoutMethodColumnTests(unittest.TestCase):
         self.assertTrue(wide)
         for row in wide:
             with self.subTest(width=row["width"]):
+                self.assertFalse(row["net_stacked"])
                 self.assertEqual(len(set(row["label_x"])), 1, row["label_x"])
                 self.assertEqual(len(set(row["label_widths"])), 1, row["label_widths"])
                 self.assertEqual(len(set(row["field_x"])), 1, row["field_x"])
-                self.assertEqual(len(set(row["field_widths"])), 1, row["field_widths"])
-                self.assertEqual(len(set(row["field_rights"][:2])), 1)
+                self.assertEqual(len(set(row["file_x"])), 1, row["file_x"])
+                self.assertEqual(len(set(row["file_widths"])), 1, row["file_widths"])
+                self.assertEqual(len(set(row["file_rights"])), 1, row["file_rights"])
                 self.assertTrue(all(row["label_fits"]), row["label_fits"])
-                # Only as wide as it needs to be: the label, and the dropdown's minimum.
                 self.assertEqual(row["label_widths"][0], self.report["facts"]["label_natural"])
-                self.assertEqual(row["field_widths"][0], self.report["facts"]["minimum"])
+                self.assertEqual(row["combo_width"], self.report["facts"]["minimum"])
 
     def test_the_dropdown_shows_pacmap_in_full_at_every_width(self):
         facts = self.report["facts"]
@@ -578,19 +592,17 @@ class LayoutMethodColumnTests(unittest.TestCase):
         self.assertLess(facts["minimum"] - facts["needed"], 8)      # no more than needed
         # It was given its own length before anything measured it, and kept it.
         self.assertEqual(facts["contents_length"][0], facts["contents_length"][1])
-        self.assertGreaterEqual(facts["minimum"], facts["offset_minimum"])
         for row in self.report["rows"]:
             self.assertTrue(row["dropdown_room"], row["width"])
         self.assertTrue(facts["narrowest_dropdown_room"])
 
     def test_stacked_rows_span_the_row_with_both_fields(self):
-        stacked = [row for row in self.report["rows"] if row["stacked"]]
-        self.assertTrue(stacked)
-        for row in stacked:
-            with self.subTest(width=row["width"]):
-                self.assertEqual(len(set(row["field_rights"])), 1, row["field_rights"])
-                self.assertEqual(len(set(row["field_x"])), 1, row["field_x"])
-                self.assertTrue(all(row["label_fits"]))
+        # Workspace rows share a wide threshold and stack together when narrower than it.
+        self.assertEqual(len(set(self.report["facts"]["ws_layout_minimum"])), 1)
+        for row in self.report["rows"]:
+            self.assertEqual(row["stacked"], row["net_stacked"])
+            self.assertEqual(len(set(row["file_widths"])), 1, row["file_widths"])
+            self.assertTrue(all(row["label_fits"]))
 
     def test_the_rows_stay_side_by_side_in_the_narrowest_window_without_the_report(self):
         facts = self.report["facts"]
@@ -785,18 +797,19 @@ class AlignmentOffsetTests(unittest.TestCase):
             def right(widget):
                 return widget.mapTo(page, QPoint(widget.width(), 0)).x()
 
+            ref_row = window.findChild(QWidget, "alignmentReferenceRow")
             rows = []
             for width in (1400, 600, 800, 1400):
                 resize_config_panel(window, app, width)
                 rows.append({
                     "width": width,
-                    "stacked": bool(offset.parentWidget().property("stacked")),
+                    "stacked": bool(ref_row.property("stacked")),
                     "label_fits": label.width() >= label.sizeHint().width(),
                     "offset_width": offset.width(),
                     "offset_minimum": offset.minimumSizeHint().width(),
-                    "dropdown_width": window.cb_layout_method.width(),
+                    "occ_width": window.spin_min_occ.width(),
                     "rights": [right(offset), right(window.line_ref),
-                               right(window.spin_min_occ)],
+                               right(window.spin_min_occ), right(window.cb_score_mode)],
                 })
 
             aligned = [window.findChild(QWidget, name) for name in
@@ -816,20 +829,23 @@ class AlignmentOffsetTests(unittest.TestCase):
             }
 
     def test_offset_spans_stacked_rows_and_keeps_its_wide_width(self):
+        min_wide = self.report["full_layout_minimum"][0]
         for row in self.report["rows"]:
             with self.subTest(width=row["width"]):
-                stacked = row["width"] < 1400
-                self.assertEqual(row["stacked"], stacked)
                 self.assertTrue(row["label_fits"])
-                if stacked:
+                if row["stacked"]:
                     self.assertEqual(len(set(row["rights"])), 1, row["rights"])
                 else:
-                    # Alignment Reference ID spans columns 1 and 2, ending flush with Min Occupancy %.
-                    self.assertEqual(row["rights"][1], row["rights"][2], row["rights"])
-                    # As wide as the Layout Method dropdown under it, whose minimum (room for PaCMAP)
-                    # is wider than its own: room for a sign and a few digits.
-                    self.assertEqual(row["offset_width"], row["dropdown_width"])
+                    # Alignment Reference ID matches Alignment Score Mode in column 1;
+                    # Alignment Offset matches Min Occupancy % in column 2.
+                    self.assertEqual(row["rights"][1], row["rights"][3], row["rights"])
+                    self.assertEqual(row["rights"][0], row["rights"][2], row["rights"])
+                    self.assertEqual(row["offset_width"], row["occ_width"])
                     self.assertGreaterEqual(row["offset_width"], row["offset_minimum"])
+                if row["width"] == 1400:
+                    self.assertFalse(row["stacked"])
+                elif row["width"] < min_wide:
+                    self.assertTrue(row["stacked"])
 
     def test_rows_stay_side_by_side_in_the_narrowest_window_without_the_report(self):
         # The fields stay side by side down to the width they need, which the
@@ -853,7 +869,7 @@ class BridgeFieldsTests(unittest.TestCase):
             window = session.window
             app = session.app
             window.show()
-            window.tabs.setCurrentIndex(1)
+            window.tabs.setCurrentIndex(2)
             scroll = window.tabs.currentWidget()
             page = scroll.widget()
             fields = page.findChild(QWidget, "vrBridgeFields")
@@ -942,9 +958,8 @@ class InterruptedRunFolderTests(unittest.TestCase):
             window = session.window
             namespace = session.namespace
             cache_manifest = namespace["cache_manifest"]
-            compatibility = cache_manifest.build_compatibility(
-                "a" * 64, "b" * 64, "alignment",
-                alignment_score="global", normalization="alignment_length", top_edge_percent=5.0,
+            compatibility = cache_manifest.build_workspace_compatibility(
+                "a" * 64, "b" * 64, layout_mode="physics_3d",
             )
             with tempfile.TemporaryDirectory() as temp_dir:
                 root = pathlib.Path(temp_dir)
@@ -959,11 +974,11 @@ class InterruptedRunFolderTests(unittest.TestCase):
                     window, "_cache_paths_from_inputs",
                     return_value=(str(root / "set.fasta"), str(root / "network.h5")),
                 ), mock.patch.object(
-                    cache_manifest, "build_compatibility", return_value=compatibility
+                    cache_manifest, "build_workspace_compatibility", return_value=compatibility
                 ), mock.patch.object(
-                    cache_manifest, "build_canonical_cache_name", return_value="readable-cache"
+                    cache_manifest, "build_workspace_folder_name", return_value="readable-cache"
                 ), mock.patch.object(
-                    cache_manifest, "find_matching_manifest_folders", return_value=[]
+                    cache_manifest, "find_matching_workspace_folders", return_value=[]
                 ):
                     window._apply_cache_discovery({
                         "sequence": {"sha256": "a" * 64},
@@ -1167,13 +1182,13 @@ class EdgeFilterAndFilterRowParityTests(unittest.TestCase):
             reference_h = None
             vertical_cases = (
                 ("ssn", "similarity_threshold",
-                 (window.spin_thresh, window.btn_switch_edge_filter, window.spin_min_occ, window.cb_layout_method)),
+                 (window.spin_thresh, window.btn_switch_edge_filter, window.spin_min_occ)),
                 ("ssn", "top_edge_percent",
-                 (window.spin_top, window.btn_switch_edge_filter, window.spin_min_occ, window.cb_layout_method)),
+                 (window.spin_top, window.btn_switch_edge_filter, window.spin_min_occ)),
                 ("umap", None,
-                 (window.spin_umap_k, window.spin_umap_md, window.spin_min_occ, window.cb_layout_method)),
+                 (window.spin_umap_k, window.spin_umap_md, window.spin_min_occ)),
                 ("pacmap", None,
-                 (window.spin_pacmap_k, window.spin_min_occ, window.cb_layout_method)),
+                 (window.spin_pacmap_k, window.spin_min_occ)),
             )
             for mode, filter_mode, widgets in vertical_cases:
                 combo.setCurrentIndex(combo.findData(mode))
@@ -1190,13 +1205,14 @@ class EdgeFilterAndFilterRowParityTests(unittest.TestCase):
                         self.assertEqual(top_y, reference_y)
                         self.assertEqual(widget.height(), reference_h)
 
-            # Column alignment across rows, modes, and widths.
+            # Column alignment across below-divider rows, workspace header rows, modes, and widths.
             states = (
                 ("ssn", "similarity_threshold", "SIMILARITY_THRESHOLD"),
                 ("ssn", "top_edge_percent", "TOP_EDGE_PERCENT"),
                 ("umap", None, "UMAP_NEIGHBORS"),
                 ("pacmap", None, "PACMAP_NEIGHBORS"),
             )
+            ref_row = window.findChild(type(page), "alignmentReferenceRow")
             for width in (1400, 1000, 600, 1400):
                 resize_config_panel(window, app, width)
                 for layout_choice, filter_mode, first in states:
@@ -1206,18 +1222,30 @@ class EdgeFilterAndFilterRowParityTests(unittest.TestCase):
                     flush_events(app)
                     with self.subTest(width=width, layout=layout_choice, filter_mode=filter_mode):
                         for keys in (("ALIGNMENT_SCORE", "ALIGNMENT_REFERENCE", first),
-                                     ("NORM_MODE", "FILTER_MIN_OCCUPANCY")):
+                                     ("NORM_MODE", "ALIGNMENT_OFFSET", "FILTER_MIN_OCCUPANCY")):
                             for widgets in (window.labels, window.inputs):
                                 starts = [widgets[key].mapTo(page, QPoint()).x() for key in keys]
                                 self.assertEqual(len(set(starts)), 1, (width, layout_choice, keys, starts))
-                        for widgets in (window.labels, window.inputs):
-                            starts = [widgets[key].mapTo(page, QPoint()).x()
-                                      for key in ("ALIGNMENT_OFFSET", "LAYOUT_METHOD")]
-                            self.assertEqual(starts[0], starts[1])
-                        if not window.line_ref.parentWidget().property("stacked"):
+                        # Workspace Row 1 & Row 2: Method: and Cache: align cleanly in the right column.
+                        ws_label_starts = [
+                            window.labels[key].mapTo(page, QPoint()).x()
+                            for key in ("LAYOUT_METHOD", "TARGET_CACHE")
+                        ]
+                        self.assertEqual(ws_label_starts[0], ws_label_starts[1])
+                        self.assertEqual(
+                            window.cb_layout_method.mapTo(page, QPoint()).x(),
+                            window.btn_open_target_folder.mapTo(page, QPoint()).x(),
+                        )
+                        self.assertEqual(window.cb_fasta.width(), window.cb_hdf5.width())
+                        if not ref_row.property("stacked"):
                             ref_right = window.line_ref.mapTo(page, QPoint(window.line_ref.width(), 0)).x()
+                            score_right = window.cb_score_mode.mapTo(page, QPoint(window.cb_score_mode.width(), 0)).x()
+                            offset_right = window.spin_alignment_offset.mapTo(
+                                page, QPoint(window.spin_alignment_offset.width(), 0)
+                            ).x()
                             occ_right = window.spin_min_occ.mapTo(page, QPoint(window.spin_min_occ.width(), 0)).x()
-                            self.assertEqual(ref_right, occ_right)
+                            self.assertEqual(ref_right, score_right)
+                            self.assertEqual(offset_right, occ_right)
                         if layout_choice == "umap":
                             k_right = window.spin_umap_k.mapTo(page, QPoint(window.spin_umap_k.width(), 0)).x()
                             md_lbl = window.labels["UMAP_MIN_DIST"]

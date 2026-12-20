@@ -809,27 +809,47 @@ def _describe_input_mismatch(stored, current):
 
 #: What verify_layout_cache established about a cache before it is opened.
 VerifiedCache = collections.namedtuple(
-    "VerifiedCache", "manifest provenance dimensions records edges edge_scores"
+    "VerifiedCache",
+    "manifest provenance dimensions records edges edge_scores session_config",
+    defaults=(None,),
 )
 
 
-def verify_layout_cache(cache_path):
+def _portable_vr_session_path(path_value):
+    if not path_value:
+        return ""
+    text = str(path_value).strip()
+    if not text or text.lower() == "none":
+        return ""
+    try:
+        resolved = os.path.abspath(os.path.normpath(text))
+        root = os.path.abspath(os.path.normpath(_bootstrap_vr.PROJECT_ROOT))
+        if os.path.commonpath([root, resolved]) == root:
+            return os.path.relpath(resolved, root).replace("\\", "/")
+        return resolved
+    except ValueError:
+        return os.path.abspath(os.path.normpath(text))
+
+
+def verify_layout_cache(cache_path, *, overrides=None):
     """Check a cache against the files it was built from, as the desktop does.
 
-    The desktop viewer takes a cache's analysis settings (score, normalization,
-    UMAP settings and edge filter) from the cache itself, rebuilds the folder
-    manifest from the current NODE_FASTA_FILE and INPUT_HDF5 and requires the
-    two to match, then requires the cache's node order to equal the network
-    filtered by the sanitised FASTA. This runs the same checks, for 3D caches
-    as well as 2D ones, and exits with the reason when one fails. Without them
-    an edited FASTA or a different network paired with an older layout, and
-    `export` and the edges described files the layout was never built from.
-
-    Returns the FASTA records and the edges the checks produced, so the viewer
-    reads neither file a second time.
+    Validates the v2 workspace manifest ``(sequence_sha256, network_sha256, layout_mode)``,
+    adopts the cache's saved analysis & physics settings, optionally applies explicit
+    Tab 1 / Tab 2 launch overrides, and loads edges via fast path (embedded cache edges
+    when unchanged) or ``prepare_network`` (override path or minimal cache).
     """
     import Cache_Manifest as cache_manifest
-    from desktop.Viewer_State import prepare_network, resolve_cache_settings
+    from desktop.Viewer_State import (
+        PROFILE_ENUM_VALUES,
+        VIEWER_OVERRIDE_KEYS,
+        apply_provenance_overrides,
+        edge_settings_differ_from_session,
+        filter_network_headers,
+        prepare_network,
+        read_cached_edges,
+        resolve_cache_settings,
+    )
     from utilities.Cache_Metadata import validate_cache_provenance
     from utilities.Sequence_Utils import load_sanitized_fasta
 
@@ -845,13 +865,56 @@ def verify_layout_cache(cache_path):
     requested = _edge_filter_label(cfg)
     for key, value in settings.items():
         setattr(cfg, key, value)
+
+    active_overrides = overrides if isinstance(overrides, dict) else getattr(cfg, "CACHE_OVERRIDES", None)
+    if isinstance(active_overrides, dict) and active_overrides:
+        allowed_override_keys = VIEWER_OVERRIDE_KEYS | frozenset({
+            "MSA_FILE",
+            "EMBED_FILE",
+            "ALIGNMENT_REFERENCE",
+            "ALIGNMENT_OFFSET",
+            "FILTER_MIN_OCCUPANCY",
+        })
+        unknown_keys = set(active_overrides) - allowed_override_keys
+        if unknown_keys:
+            sys.exit(
+                f"Cannot open {name}: unsupported cache override key(s): "
+                + ", ".join(sorted(unknown_keys))
+            )
+        for key, value in active_overrides.items():
+            setattr(cfg, key, value)
+        if not bool(getattr(cfg, "UMAP_MODE", False)):
+            if (
+                "TOP_EDGE_PERCENT" in active_overrides
+                and active_overrides["TOP_EDGE_PERCENT"] is not None
+                and "SIMILARITY_THRESHOLD" not in active_overrides
+            ):
+                cfg.SIMILARITY_THRESHOLD = None
+            elif (
+                "SIMILARITY_THRESHOLD" in active_overrides
+                and active_overrides["SIMILARITY_THRESHOLD"] is not None
+                and "TOP_EDGE_PERCENT" not in active_overrides
+            ):
+                cfg.TOP_EDGE_PERCENT = None
+        else:
+            if (
+                getattr(cfg, "TOP_EDGE_PERCENT", None) is not None
+                or getattr(cfg, "SIMILARITY_THRESHOLD", None) is not None
+            ):
+                sys.exit(
+                    f"Cannot open {name}: UMAP/PaCMAP caches do not accept threshold or top-edge overrides."
+                )
+
     adopted = _edge_filter_label(cfg)
-    print(f"Edge filter from the cache manifest: {adopted}.")
-    if requested is not None and requested != adopted:
-        print(
-            f"Note: the settings name {requested}; the cache's own filter is used, "
-            "as in the desktop viewer."
-        )
+    if isinstance(active_overrides, dict) and active_overrides:
+        print(f"Edge filter with overrides: {adopted}.")
+    else:
+        print(f"Edge filter from the cache manifest: {adopted}.")
+        if requested is not None and requested != adopted:
+            print(
+                f"Note: the settings name {requested}; the cache's own filter is used, "
+                "as in the desktop viewer."
+            )
 
     fasta = _input_path(
         getattr(cfg, "NODE_FASTA_FILE", None) or getattr(cfg, "SEQUENCES_FILE", "")
@@ -868,17 +931,21 @@ def verify_layout_cache(cache_path):
     layout_mode = str(stored["compatibility"].get("layout_mode", ""))
     dimensions = 3 if layout_mode.endswith("_3d") else 2
     try:
+        network_metadata = cache_manifest.validate_network_schema(network)
+        if network_metadata.network_type == "alignment":
+            align_score = getattr(cfg, "ALIGNMENT_SCORE", None)
+            norm_mode = getattr(cfg, "NORM_MODE", None)
+            if align_score not in PROFILE_ENUM_VALUES["ALIGNMENT_SCORE"]:
+                raise ValueError(f"unsupported ALIGNMENT_SCORE {align_score!r}")
+            if norm_mode not in PROFILE_ENUM_VALUES["NORM_MODE"]:
+                raise ValueError(f"unsupported NORM_MODE {norm_mode!r}")
+            if align_score == "local" and norm_mode == "alignment_length":
+                raise ValueError("NORM_MODE alignment_length is unavailable for local scores.")
         current = cache_manifest.build_manifest_for_files(
             fasta,
             network,
-            alignment_score=cfg.ALIGNMENT_SCORE,
-            normalization=cfg.NORM_MODE,
             umap_mode=cfg.UMAP_MODE,
-            umap_neighbors=cfg.UMAP_NEIGHBORS,
             layout_method=getattr(cfg, "LAYOUT_METHOD", None) or "umap",
-            pacmap_neighbors=getattr(cfg, "PACMAP_NEIGHBORS", None) or 10,
-            top_edge_percent=cfg.TOP_EDGE_PERCENT,
-            similarity_threshold=cfg.SIMILARITY_THRESHOLD,
             layout_dimensions=dimensions,
         )
     except (OSError, ValueError) as error:
@@ -888,15 +955,111 @@ def verify_layout_cache(cache_path):
     except (OSError, ValueError):
         sys.exit(f"Cannot open {name}: {_describe_input_mismatch(stored, current)}")
 
+    configured_top_edge_percent = getattr(cfg, "TOP_EDGE_PERCENT", None)
+    configured_similarity_threshold = (
+        None
+        if (bool(getattr(cfg, "UMAP_MODE", False)) or configured_top_edge_percent is not None)
+        else getattr(cfg, "SIMILARITY_THRESHOLD", None)
+    )
+
     try:
         headers, sequences, _ = load_sanitized_fasta(fasta)
-        with h5py.File(network, "r") as data:
-            expected_headers, edges, edge_scores = prepare_network(
-                data, settings=cfg, selected_fasta_headers=headers
-            )
+        network_label = cache_manifest.network_name_label(network)
         with h5py.File(cache_path, "r") as hf:
+            saved_session_config = cache_manifest.read_cache_session_config(hf)
+            edge_overridden = edge_settings_differ_from_session(
+                saved_session_config, cfg, network_type=network_metadata.network_type
+            )
+            used_cached_edges = False
+            expected_headers = None
+            edges = None
+            edge_scores = None
+            if not edge_overridden and "connectivity" in hf and "edge_scores" in hf:
+                with h5py.File(network, "r") as data:
+                    expected_headers = filter_network_headers(data, headers)
+                cached_edges = read_cached_edges(hf, len(expected_headers))
+                if cached_edges is not None:
+                    edges, edge_scores = cached_edges
+                    used_cached_edges = True
+                    cfg.INPUT_IS_EVALUE = network_metadata.network_type == "blast"
+                    if (
+                        configured_top_edge_percent is not None
+                        and getattr(cfg, "SIMILARITY_THRESHOLD", None) is None
+                        and len(edge_scores) > 0
+                    ):
+                        cfg.SIMILARITY_THRESHOLD = float(np.min(edge_scores))
+            if not used_cached_edges:
+                with h5py.File(network, "r") as data:
+                    expected_headers, edges, edge_scores = prepare_network(
+                        data, settings=cfg, selected_fasta_headers=headers
+                    )
             cache_manifest.validate_cache_hdf5(hf, expected_headers, manifest["manifest_id"])
-            provenance = validate_cache_provenance(hf.attrs, manifest["manifest_id"])
+            raw_provenance = validate_cache_provenance(hf.attrs, manifest["manifest_id"])
+            launch_override_params = {
+                key: getattr(cfg, key)
+                for key in (
+                    "UMAP_NEIGHBORS",
+                    "UMAP_MIN_DIST",
+                    "PACMAP_NEIGHBORS",
+                    "BOX_SCALE",
+                    "PACKING_PADDING",
+                    "MAX_FORCE_LIMIT",
+                    "MAX_TOTAL_REPULSION_FORCE",
+                    *cache_manifest.SESSION_PHYSICS_KEYS,
+                )
+                if hasattr(cfg, key)
+            }
+            launch_override_params["TOP_EDGE_PERCENT"] = configured_top_edge_percent
+            launch_override_params["SIMILARITY_THRESHOLD"] = configured_similarity_threshold
+            provenance = apply_provenance_overrides(raw_provenance, launch_override_params)
+
+            effective_layout_params = json.loads(provenance["layout_compatibility_json"])
+            base_physics = (
+                saved_session_config.get("physics")
+                if isinstance(saved_session_config, dict) and isinstance(saved_session_config.get("physics"), dict)
+                else {}
+            )
+            active_physics = {}
+            for key in cache_manifest.SESSION_PHYSICS_KEYS:
+                if hasattr(cfg, key):
+                    active_physics[key] = getattr(cfg, key)
+                elif key in effective_layout_params:
+                    active_physics[key] = effective_layout_params[key]
+                elif key in base_physics:
+                    active_physics[key] = base_physics[key]
+            has_clusters = "cluster_labels" in hf
+            has_groups = (
+                bool(saved_session_config.get("has_groups", False))
+                if isinstance(saved_session_config, dict)
+                else ("group_labels" in hf)
+            )
+            session_config = cache_manifest.build_session_config(
+                layout_dimensions=dimensions,
+                layout_method=getattr(cfg, "LAYOUT_METHOD", "umap") or "umap",
+                umap_mode=bool(getattr(cfg, "UMAP_MODE", False)),
+                network_file=_portable_vr_session_path(network),
+                network_sha256=manifest["compatibility"]["network_sha256"],
+                network_label=network_label,
+                network_type=network_metadata.network_type,
+                score_kind=network_metadata.score_kind,
+                msa_file=_portable_vr_session_path(getattr(cfg, "MSA_FILE", "")),
+                embedding_file=_portable_vr_session_path(getattr(cfg, "EMBED_FILE", "")),
+                alignment_score=getattr(cfg, "ALIGNMENT_SCORE", None),
+                normalization=getattr(cfg, "NORM_MODE", None),
+                alignment_reference_id=getattr(cfg, "ALIGNMENT_REFERENCE", ""),
+                alignment_offset=getattr(cfg, "ALIGNMENT_OFFSET", 0),
+                top_edge_percent=configured_top_edge_percent,
+                similarity_threshold=configured_similarity_threshold,
+                min_occupancy_percent=getattr(cfg, "FILTER_MIN_OCCUPANCY", 10.0),
+                umap_neighbors=getattr(cfg, "UMAP_NEIGHBORS", 15),
+                umap_min_dist=getattr(cfg, "UMAP_MIN_DIST", 0.1),
+                pacmap_neighbors=getattr(cfg, "PACMAP_NEIGHBORS", 10),
+                physics=active_physics,
+                node_count=len(expected_headers),
+                edge_count=int(len(edges)),
+                has_clusters=has_clusters,
+                has_groups=has_groups,
+            )
     except (OSError, KeyError, ValueError) as error:
         sys.exit(f"Cannot open {name}: {error}")
 
@@ -907,6 +1070,7 @@ def verify_layout_cache(cache_path):
         records=list(zip(headers, sequences)),
         edges=np.asarray(edges, dtype=np.int32).reshape(-1, 2),
         edge_scores=np.asarray(edge_scores, dtype=np.float32),
+        session_config=session_config,
     )
 
 
@@ -930,7 +1094,12 @@ def _newest_cache_in(folder):
     """
     if not folder or not os.path.isdir(folder):
         return None
-    candidates = glob.glob(os.path.join(glob.escape(folder), "*.h5"))
+    import Cache_Manifest as cache_manifest
+    candidates = [
+        path
+        for path in glob.glob(os.path.join(glob.escape(folder), "*.h5"))
+        if cache_manifest.is_layout_cache_filename(os.path.basename(path))
+    ]
     if not candidates:
         return None
     return max(candidates, key=lambda path: (_modified_at(path), path))
@@ -1008,7 +1177,7 @@ def _resolve_cache_path():
     )
 
 
-def load_layout_cache(cache_path=None):
+def load_layout_cache(cache_path=None, *, overrides=None):
     """Load a layout cache published by the main EMAP-SSN program.
 
     Coordinates, node order and node metadata all come from the cache; nothing
@@ -1023,7 +1192,7 @@ def load_layout_cache(cache_path=None):
     """
     cache_path = cache_path or _resolve_cache_path()
     print(f"Loading layout cache: {cache_path}")
-    source = verify_layout_cache(cache_path)
+    source = verify_layout_cache(cache_path, overrides=overrides)
 
     metadata = {}
     with h5py.File(cache_path, "r") as hf:
@@ -1151,9 +1320,10 @@ def _bind_layout_cache(viewer, source):
     viewer.cache_manifest = source.manifest
     viewer.cache_manifest_id = source.manifest["manifest_id"]
     viewer._cache_provenance = source.provenance
+    viewer._session_config = source.session_config
 
 
-def open_layout_session():
+def open_layout_session(*, overrides=None):
     """Resolve, pin and load this session's layout cache into a bound viewer.
 
     The resolved path is pinned before the viewer is built, so every later
@@ -1167,7 +1337,7 @@ def open_layout_session():
     cfg.TARGET_CACHE_PATH = cache_path
     cfg.TARGET_CACHE_FILE = cache_path
     pos, edges, edge_scores, n_nodes, headers, full_headers, metadata, source = (
-        load_layout_cache(cache_path)
+        load_layout_cache(cache_path, overrides=overrides)
     )
 
     viewer = HeadlessViewer(

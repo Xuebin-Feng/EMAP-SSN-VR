@@ -123,7 +123,7 @@ class CacheValidationTests(unittest.TestCase):
 
     def test_a_cache_from_another_folder_is_refused(self):
         cache = publish_cache(self.root)
-        other = publish_cache(os.path.join(self.root, "other"), similarity_threshold=0.6)
+        other = publish_cache(os.path.join(self.root, "other"), umap_neighbors=2)
         shutil.copyfile(other.path, cache.path)
         reason = self.refusal(cache)
         self.assertIn("version_00.h5", reason)
@@ -187,6 +187,24 @@ class CacheValidationTests(unittest.TestCase):
             read_fasta(os.path.join(header_dir, "picked.fasta")),
             (list(headers), list(sequences)),
         )
+
+    def test_cache_overrides_reextract_edges_and_keep_saved_3d_positions(self):
+        cache = publish_cache(self.root, similarity_threshold=0.45)
+        with h5py.File(cache.path, "r") as hf:
+            saved_pos = hf["positions"][:].copy()
+        use_inputs(self, cache)
+        with mock.patch.object(cfg, "SPRING_K", cfg.SPRING_K), mock.patch.object(
+            cfg,
+            "CACHE_OVERRIDES",
+            {"SIMILARITY_THRESHOLD": 0.55, "TOP_EDGE_PERCENT": None, "SPRING_K": 11.5},
+            create=True,
+        ):
+            viewer, _ = quietly(vr_viewer.open_layout_session)
+            # Saved 3D coordinates stay intact while edges reflect the overridden cutoff (0.55 -> 2 edges).
+            np.testing.assert_allclose(viewer.pos, saved_pos)
+            self.assertEqual(len(viewer.edges), 2)
+            self.assertAlmostEqual(cfg.SIMILARITY_THRESHOLD, 0.55, places=4)
+            self.assertAlmostEqual(cfg.SPRING_K, 11.5, places=4)
 
 
 if __name__ == "__main__":
