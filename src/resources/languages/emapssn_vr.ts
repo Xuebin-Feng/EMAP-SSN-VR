@@ -26,6 +26,10 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Scoring:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Layout: {method} ({dims}D)</source>
         <translation type="unfinished"></translation>
     </message>
@@ -43,6 +47,10 @@
     </message>
     <message>
         <source>Score ≥ {value}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Filter:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -70,11 +78,31 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Physics:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>{count} nodes</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <source>{count} edges</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Clusters</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Groups</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Saved:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Cache:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -170,6 +198,10 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Only editable when Selected Cache File is set to `{entry}`.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Can be specified as a standard color name or hex code (e.g. `grey`, `#333333`).</source>
         <translation type="unfinished"></translation>
     </message>
@@ -241,6 +273,14 @@ A new 3D workspace folder will be created when generating a layout.</source>
     </message>
     <message>
         <source>Compatible Folder: {folder}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Open Saved Layouts Folder</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Selected Cache File:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

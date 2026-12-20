@@ -852,8 +852,11 @@ if __name__ == "__main__":
         SteadyPopupComboBox,
         ToggleSwitch,
         add_combo_options,
+        apply_appearance_mode_in_place,
         apply_color_swatch,
+        apply_high_contrast_in_place,
         apply_saved_theme,
+        apply_theme_color_in_place,
         apply_window_titlebar_theme,
         choose_appearance_mode,
         choose_high_contrast,
@@ -875,10 +878,7 @@ if __name__ == "__main__":
         mark_name_item,
         open_color_picker,
         qt_monospace_font,
-        redraw_in_appearance_mode,
-        redraw_in_high_contrast,
         redraw_in_language,
-        redraw_in_theme_color,
         resolved_dark_mode,
         VR_CONFIG_THEME_SETTING,
         HighContrastButton,
@@ -1520,9 +1520,13 @@ if __name__ == "__main__":
 
         def refresh_theme(self):
             self._icon = studio_icon(
-                "triangle-alert", status_color("warning"), TOKENS["text_disabled"]
+                "triangle-alert",
+                color_token="warning",
+                disabled_token="text_disabled",
             )
             self.update()
+
+        refresh_icon = refresh_theme
 
         def set_override(self, active, tooltip=""):
             self._active = bool(active)
@@ -2109,6 +2113,8 @@ if __name__ == "__main__":
             self._last_duplicate_signature = None
             self._scoring_hidden_by_blast = None
             self._statistics = None  # what the statistics report shows (show_statistics)
+            self._consistency_checks = None  # what the consistency check report shows (run_consistency_check)
+            self._consistency_report_html = None
             self.current_cache_folder = None
             self._workspace_folder_exists = False
             self._workspace_status_text = ""
@@ -2119,6 +2125,7 @@ if __name__ == "__main__":
             self._active_workspace_key = None
             self._active_cache_info = None
             self._active_cache_session_config = None
+            self._refreshing_theme = False
             self._refreshing_theme_widgets = False
             # What the shown cache search looked at and found (_apply_cache_discovery);
             # None while no search result is shown.
@@ -2696,45 +2703,94 @@ if __name__ == "__main__":
                 extra_catalogs=VR_TRANSLATION_CATALOGS, **options,
             )
 
-        def switch_theme_color(self, color):
-            """Redraw this window in the theme colour named color, keeping all it shows.
+        def refresh_theme(self):
+            """Refresh VR Config visuals that hold theme tokens outside the app stylesheet."""
+            if getattr(self, "_refreshing_theme", False):
+                return
+            self._refreshing_theme = True
+            try:
+                self._refresh_theme_widgets()
 
-            The new window carries over what a language redraw does, at this
-            one's place and view. Returns the window that shows the colour.
-            """
-            if color == theme_color():
+                showing_stats_status = (
+                    self._statistics_status_html is not None
+                    and self._statistics_status_html == self.tip_panel.text()
+                )
+                if (
+                    self._consistency_checks
+                    and self._consistency_report_html == self.tip_panel.text()
+                ):
+                    place = self.tip_panel.verticalScrollBar().value()
+                    report_html = consistency_report_html(self._consistency_checks)
+                    self._consistency_report_html = report_html
+                    self.tip_panel.setReport(
+                        report_html, consistency_verdict(self._consistency_checks)
+                    )
+                    self.tip_panel.verticalScrollBar().setValue(place)
+                    self.tip_panel.refresh_theme()
+                else:
+                    if self._consistency_checks is not None:
+                        self._consistency_checks = None
+                        self._consistency_report_html = None
+                    self.tip_panel.refresh_theme()
+                    if showing_stats_status:
+                        self._statistics_status_html = self.tip_panel.text()
+
+                if self._statistics is not None:
+                    vbar = self.stat_display.verticalScrollBar()
+                    hbar = self.stat_display.horizontalScrollBar()
+                    vpos, hpos = vbar.value(), hbar.value()
+                    self.show_statistics(self._statistics)
+                    vbar.setValue(vpos)
+                    hbar.setValue(hpos)
+                self.stat_display.viewport().update()
+                self.stat_display.update()
+
+                from desktop.Viewer_Colors import auto_color_pair, is_auto_color
+
+                for key, swatch in self.color_swatches.items():
+                    field = self.inputs.get(key)
+                    if field is None:
+                        continue
+                    value = field.text()
+                    apply_color_swatch(
+                        swatch, value, auto_colors=auto_color_pair(key), size=20
+                    )
+                    if not is_auto_color(value):
+                        swatch.setToolTip("")
+
+                if getattr(self, "_card_shadows", None) is not None:
+                    self._card_shadows.refresh()
+            finally:
+                self._refreshing_theme = False
+
+        def switch_theme_color(self, color):
+            """Switch this window in place to the theme colour named ``color``, keeping all it shows."""
+            if color == theme_color() and self.theme_switch.color() == color:
                 return self
-            carried = self.language_carry_over()
-            return redraw_in_theme_color(self, color, lambda: type(self)(carried=carried))
+            return apply_theme_color_in_place(self, color, on_refresh=self.refresh_theme)
 
         def switch_high_contrast(self, on):
-            """Redraw this window with high contrast mode on or off, keeping all it shows.
-
-            The new window carries over what a language redraw does, at this
-            one's place and view. Returns the window that shows the mode.
-            """
-            if bool(on) == high_contrast():
+            """Switch this window in place with high contrast mode on or off, keeping all it shows."""
+            if bool(on) == high_contrast() and self.contrast_switch.isChecked() == bool(on):
                 return self
-            carried = self.language_carry_over()
-            return redraw_in_high_contrast(self, on, lambda: type(self)(carried=carried))
+            return apply_high_contrast_in_place(self, on, on_refresh=self.refresh_theme)
 
         def switch_appearance_mode(self, mode):
-            """Redraw this window in appearance mode ("system", "light", or "dark"), keeping all it shows."""
-            normalized = str(mode).strip().lower()
+            """Switch this window in place to appearance ``mode`` ("system", "light", or "dark"), keeping all it shows."""
+            normalized = mode.strip().lower() if isinstance(mode, str) else mode
             if normalized == self.appearance_switch.mode() and resolved_dark_mode(normalized) == is_dark():
                 return self
-            carried = self.language_carry_over()
-            return redraw_in_appearance_mode(self, normalized, lambda: type(self)(carried=carried))
+            return apply_appearance_mode_in_place(self, mode, on_refresh=self.refresh_theme)
 
         def _on_system_appearance_changed(self, dark):
-            """Follow live OS Light/Dark transitions when APPEARANCE_MODE is 'system'."""
-            if bool(dark) == is_dark():
+            """Switch in place when the OS Light/Dark preference flips while APPEARANCE_MODE is 'system'."""
+            if configured_appearance_mode() != "system":
                 return self
-            carried = self.language_carry_over()
-            if resolved_dark_mode("system") == bool(dark):
-                return redraw_in_appearance_mode(self, "system", lambda: type(self)(carried=carried))
-            return redraw_in_appearance_mode(
-                self, "dark" if dark else "light", lambda: type(self)(carried=carried)
+            if bool(dark) == is_dark():
+                self.appearance_switch.set_mode("system", dark=dark)
+                return self
+            return apply_appearance_mode_in_place(
+                self, "system", on_refresh=self.refresh_theme, dark=bool(dark)
             )
 
         def show_statistics(self, report):
@@ -2877,7 +2933,7 @@ if __name__ == "__main__":
                 elif getattr(self, "_active_cache_info", None) is not None:
                     self._render_cache_preview(self._active_cache_info)
                 for badge in set(getattr(self, "override_badges", {}).values()):
-                    badge.refresh_theme()
+                    badge.refresh_icon()
             finally:
                 self._refreshing_theme_widgets = False
 
@@ -2911,6 +2967,8 @@ if __name__ == "__main__":
                 if msa_file else None
             )
 
+            self._consistency_checks = None
+            self._consistency_report_html = None
             self.tip_panel.setStatus("info", translate("Config", "Running Consistency Check..."))
             from PySide6.QtWidgets import QApplication
             QApplication.processEvents()
@@ -2949,9 +3007,14 @@ if __name__ == "__main__":
                     checks.append(reference_consistency_check(ref_id, candidates, msa_headers))
 
                 # The corner icon shows the worst row's status; each row keeps its own.
-                self.tip_panel.setReport(consistency_report_html(checks), consistency_verdict(checks))
+                report_html = consistency_report_html(checks)
+                self._consistency_checks = checks
+                self._consistency_report_html = report_html
+                self.tip_panel.setReport(report_html, consistency_verdict(checks))
 
             except Exception as e:
+                self._consistency_checks = None
+                self._consistency_report_html = None
                 self.tip_panel.setStatus("danger", translate(
                     "Config", "Error during consistency check: {error}"
                 ).format(error=display_text(e)))
@@ -3846,7 +3909,11 @@ if __name__ == "__main__":
             btn.setEnabled(exists)
             if exists:
                 btn.setIcon(
-                    studio_icon("folder-open", TOKENS["primary_text"], TOKENS["text_disabled"])
+                    studio_icon(
+                        "folder-open",
+                        color_token="primary_text",
+                        disabled_token="text_disabled",
+                    )
                 )
                 btn.setStyleSheet(
                     "QPushButton {"
@@ -3877,7 +3944,11 @@ if __name__ == "__main__":
                 )
             else:
                 btn.setIcon(
-                    studio_icon("folder-open", TOKENS["text_subtle"], TOKENS["text_disabled"])
+                    studio_icon(
+                        "folder-open",
+                        color_token="text_subtle",
+                        disabled_token="text_disabled",
+                    )
                 )
                 btn.setStyleSheet("")
 
@@ -5632,8 +5703,9 @@ if __name__ == "__main__":
 
                 le.textChanged.connect(update_color_swatch)
                 
-                btn = set_role(QPushButton(translate("Config", "Pick")), "compact")
-                fit_buttons_to_text(btn)
+                btn = icon_button("palette", translate("Config", "Pick color"))
+                btn.setObjectName("colorPickButton")
+                btn.setFixedWidth(30)
                 
                 def pick_color(checked, line_edit=le, button=btn):
                     # The field, and so its swatch, follows the picker at once.

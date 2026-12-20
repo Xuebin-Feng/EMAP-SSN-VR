@@ -394,9 +394,10 @@ def vr_config_session(project_root: str | None = None, pseudo_translation: bool 
         namespace = None
         _drain_deferred_deletes(app)
 
-        # Reset process-wide Qt translation and theme state for the next test.
+        # Reset process-wide Qt translation, colorScheme, and theme state for the next test.
         if Desktop_App.installed_language() is not None:
             Desktop_App.install_translations(app, "en")
+        Desktop_App.sync_app_color_scheme(app, Desktop_App.DEFAULT_APPEARANCE_MODE)
         _APPLIED_THEME = (
             Studio_Theme.theme_color(),
             Studio_Theme.high_contrast(),

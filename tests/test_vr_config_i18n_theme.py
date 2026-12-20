@@ -238,19 +238,23 @@ class ThemeColorTests(unittest.TestCase):
             after_language = (switch.mapTo(window, QPoint(0, 0)).x()
                               > language.mapTo(window, QPoint(language.width(), 0)).x())
             values = window.language_carry_over()["values"]
+            redrawn_before = list(Desktop_App._redrawn_windows)
             switch.color_chosen.emit("orange")
             flush_events(app)
-            replacement = Desktop_App._redrawn_windows[-1]
             cls.report = {
                 "started": started,
                 "after_language": after_language,
                 "saved": read_app_settings(),
                 "color": theme_color(),
-                "replacement": replacement.theme_switch.color(),
-                "replaced": replacement is not window and not window.isVisible(),
-                "values_kept": replacement.language_carry_over()["values"] == values,
+                "switch_after": window.theme_switch.color(),
+                "same_window": (
+                    Desktop_App._redrawn_windows == redrawn_before
+                    and window.isVisible()
+                    and window.switch_theme_color("orange") is window
+                ),
+                "values_kept": window.language_carry_over()["values"] == values,
                 "lines_before": lines_before,
-                "lines_after": section_lines(replacement),
+                "lines_after": section_lines(window),
                 "line_shades": {name: theme_tokens(name)["separator"] for name in ("teal", "orange")},
                 "border": theme_tokens("teal")["border"],
                 "thickness": theme_tokens("teal")["separator_thickness"],
@@ -263,15 +267,15 @@ class ThemeColorTests(unittest.TestCase):
     def test_the_circle_sits_after_the_language_dropdown(self):
         self.assertTrue(self.report["after_language"])
 
-    def test_choosing_a_colour_saves_it_and_redraws_keeping_the_values(self):
+    def test_choosing_a_colour_saves_it_and_updates_in_place_keeping_the_values(self):
         report = self.report
         self.assertEqual(report["saved"], {"VR_CONFIG_THEME_COLOR": "orange", "CONFIG_THEME_COLOR": "red"})
-        self.assertEqual((report["color"], report["replacement"]), ("orange", "orange"))
-        self.assertTrue(report["replaced"])
+        self.assertEqual((report["color"], report["switch_after"]), ("orange", "orange"))
+        self.assertTrue(report["same_window"])
         self.assertTrue(report["values_kept"])
 
     def test_the_section_lines_take_the_colour(self):
-        # A light shade of the window's colour, not the cards' grey hairline, after a redraw too.
+        # A light shade of the window's colour, not the cards' grey hairline, after an in-place switch too.
         report, shades = self.report, self.report["line_shades"]
         self.assertNotEqual(shades["teal"], report["border"])
         self.assertGreater(report["lines_before"]["count"], 0)
@@ -281,6 +285,199 @@ class ThemeColorTests(unittest.TestCase):
         # As thick as the theme's lines, the same in every window.
         for lines in (report["lines_before"], report["lines_after"]):
             self.assertEqual(lines["heights"], [report["thickness"]])
+
+
+class LiveInPlaceThemeSwitchTests(unittest.TestCase):
+    """Switching Light/Dark, Theme Color, or High Contrast updates VR Config live in place."""
+
+    def test_appearance_theme_color_and_high_contrast_switch_live_in_place(self):
+        with vr_config_session() as session:
+            import h5py
+            import numpy as np
+            from desktop import Desktop_App
+            from desktop.Studio_Theme import (
+                HIGH_CONTRAST_SHADES,
+                TOKENS,
+                high_contrast,
+                is_dark,
+                status_color,
+                theme_color,
+                theme_tokens,
+            )
+            from utilities.App_Settings import read_app_settings
+
+            window = session.window
+            app = session.app
+            window.show()
+            flush_events(app)
+
+            # Seed unsaved edits, active tab, active cache preview, override badge,
+            # workspace folder button, consistency report, and statistics report.
+            window.tabs.setCurrentIndex(2)
+            window.inputs["NODE_SIZE"].setValue(window.inputs["NODE_SIZE"].value() + 3)
+            edited_node_size = window.inputs["NODE_SIZE"].value()
+
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                with open(os.path.join(folder, "nodes.fasta"), "w", encoding="utf-8") as handle:
+                    handle.write(">WP_1_alpha\nMKTA\n>WP_2_beta\nMSEQ\n")
+                with h5py.File(os.path.join(folder, "network.h5"), "w") as hf:
+                    hf.create_dataset("headers", data=[b"WP_1_alpha", b"WP_2_beta"])
+                    hf.create_dataset("score", data=np.asarray([4.0], dtype=np.float32))
+                    hf.create_dataset("i", data=np.asarray([0], dtype=np.int64))
+                    hf.create_dataset("j", data=np.asarray([1], dtype=np.int64))
+                for key in ("FASTA_DIR", "HDF5_DIR"):
+                    window.inputs[key].blockSignals(True)
+                    window.inputs[key].setText(folder)
+                    window.inputs[key].blockSignals(False)
+                for combo, name in ((window.cb_fasta, "nodes.fasta"), (window.cb_hdf5, "network.h5")):
+                    combo.blockSignals(True)
+                    combo.clear()
+                    combo.addItem(name)
+                    combo.blockSignals(False)
+
+                # Populate multi-row Consistency Check report in tip_panel.
+                window.line_ref.setText("WP_1")
+                window.run_consistency_check()
+                light_consistency_html = window.tip_panel.text()
+                self.assertIn("<table", light_consistency_html)
+                self.assertIn(TOKENS["text"], light_consistency_html)
+                self.assertIn(TOKENS["border"], light_consistency_html)
+
+                # Populate Statistics report in stat_display.
+                window.show_statistics({
+                    "blast": False,
+                    "score_mode": "global",
+                    "normalization": "alignment_length",
+                    "model": "E1_RA",
+                    "fasta": "nodes.fasta",
+                    "nodes": 2,
+                    "stored_edges": 1,
+                    "possible_edges": 1,
+                    "maximum": 4.0,
+                    "minimum": 4.0,
+                    "mean": 4.0,
+                    "rows": [["4.00", "1", "100.0%"]],
+                })
+                light_stats_html = window.stat_display.toHtml()
+                self.assertIn(TOKENS["text_muted"], light_stats_html)
+
+                # Populate workspace folder button, cache preview card, and an OverrideBadge.
+                window.current_cache_folder = folder
+                window._workspace_folder_exists = True
+                window._workspace_error_text = ""
+                window._active_cache_info = {
+                    "filename": "version_00.h5",
+                    "node_count": 2,
+                    "edge_count": 1,
+                    "session_config": {
+                        "network_type": "alignment",
+                        "alignment_score": "global",
+                        "normalization": "alignment_length",
+                        "layout_method": "ssn",
+                        "layout_dimensions": 3,
+                        "similarity_threshold": 0.5,
+                    },
+                }
+                window._update_workspace_folder_button()
+                window._render_cache_preview(window._active_cache_info)
+                badge = window.override_badges["SIMILARITY_THRESHOLD"]
+                badge.set_override(True, "Overridden")
+                swatch = window.color_swatches["INITIAL_NODE_COLOR"]
+                light_swatch_style = swatch.styleSheet()
+                light_preview_html = window.lbl_cache_preview.text()
+                light_btn_style = window.btn_open_target_folder.styleSheet()
+
+                redrawn_before = list(Desktop_App._redrawn_windows)
+
+                with mock.patch.object(Desktop_App, "apply_window_titlebar_theme") as titlebar, \
+                     mock.patch.object(window._card_shadows, "refresh", wraps=window._card_shadows.refresh) as shadow_refresh:
+                    # 1. Switch to Dark Mode via appearance_switch signal: same window, live tokens!
+                    window.appearance_switch.appearance_changed.emit("dark")
+                    flush_events(app)
+                    self.assertEqual(Desktop_App._redrawn_windows, redrawn_before)
+                    self.assertTrue(window.isVisible())
+                    self.assertIs(window.switch_appearance_mode("dark"), window)
+                    self.assertTrue(is_dark())
+                    self.assertEqual(read_app_settings()[Desktop_App.APPEARANCE_MODE_SETTING], "dark")
+                    self.assertEqual(window.appearance_switch.mode(), "dark")
+                    self.assertEqual(window.appearance_switch.icon_name(), "moon")
+                    titlebar.assert_called_with(window, True)
+                    self.assertGreater(shadow_refresh.call_count, 0)
+
+                    # Verify every custom/inline-styled widget refreshed to dark TOKENS.
+                    self.assertNotEqual(window.tip_panel.text(), light_consistency_html)
+                    self.assertIn("<table", window.tip_panel.text())
+                    self.assertIn(TOKENS["text"], window.tip_panel.text())
+                    self.assertIn(TOKENS["border"], window.tip_panel.text())
+                    self.assertIn(TOKENS["text_muted"], window.stat_display.toHtml())
+                    self.assertNotEqual(window.stat_display.toHtml(), light_stats_html)
+                    self.assertIn(TOKENS["field"], window.cache_preview_card.styleSheet())
+                    self.assertIn(TOKENS["text_muted"], window.lbl_cache_preview.text())
+                    self.assertNotEqual(window.lbl_cache_preview.text(), light_preview_html)
+                    self.assertIn(TOKENS["primary"], window.btn_open_target_folder.styleSheet())
+                    self.assertNotEqual(window.btn_open_target_folder.styleSheet(), light_btn_style)
+                    self.assertIn(TOKENS["field_border"], swatch.styleSheet())
+                    self.assertNotEqual(swatch.styleSheet(), light_swatch_style)
+                    self.assertEqual(swatch.toolTip(), "")
+                    self.assertTrue(badge.active)
+                    self.assertEqual(window.inputs["NODE_SIZE"].value(), edited_node_size)
+                    self.assertEqual(window.tabs.currentIndex(), 2)
+
+                    # 2. Switch Theme Color & High Contrast live in place while in Dark Mode.
+                    self.assertIs(window.switch_theme_color("teal"), window)
+                    self.assertIs(window.switch_high_contrast(True), window)
+                    flush_events(app)
+                    self.assertEqual(Desktop_App._redrawn_windows, redrawn_before)
+                    self.assertTrue(window.isVisible())
+                    self.assertEqual((theme_color(), high_contrast(), is_dark()), ("teal", True, True))
+                    self.assertEqual(window.theme_switch.color(), "teal")
+                    self.assertTrue(window.contrast_switch.isChecked())
+                    teal_dark_hc = theme_tokens("teal", high_contrast=True, dark=True)
+                    self.assertIn(teal_dark_hc["primary"], app.styleSheet())
+                    self.assertIn(HIGH_CONTRAST_SHADES["dark"]["field_border"], app.styleSheet())
+                    self.assertIn(teal_dark_hc["primary"], window.btn_open_target_folder.styleSheet())
+                    self.assertIn(teal_dark_hc["field_border"], window.cache_preview_card.styleSheet())
+                    self.assertIn(teal_dark_hc["field_border"], swatch.styleSheet())
+
+                    # 3. Replacing the consistency report with a FieldTip keeps the tip on later switches.
+                    window.tip_panel.setTip(window.tip_db[window.inputs["NODE_SIZE"]])
+                    dark_tip_html = window.tip_panel.text()
+                    self.assertNotIn("FASTA vs HDF5", dark_tip_html)
+                    # Also verify workspace error banner updates in place.
+                    window._workspace_error_text = "Duplicate compatible folders"
+                    window._render_workspace_error_banner(window._workspace_error_text)
+
+                    window.appearance_switch.appearance_changed.emit("system")
+                    flush_events(app)
+                    self.assertEqual(Desktop_App._redrawn_windows, redrawn_before)
+                    self.assertFalse(is_dark())
+                    self.assertEqual(window.appearance_switch.mode(), "system")
+                    self.assertEqual(window.appearance_switch.icon_name(), "sun")
+                    self.assertNotEqual(window.tip_panel.text(), dark_tip_html)
+                    self.assertNotIn("FASTA vs HDF5", window.tip_panel.text())
+                    self.assertIn(TOKENS["text"], window.tip_panel.text())
+                    self.assertIn(status_color("danger"), window.lbl_cache_preview.text())
+                    self.assertIn(TOKENS["window"], window.cache_preview_card.styleSheet())
+
+                    # 4. Live OS dark-mode flip updates in place when APPEARANCE_MODE is "system".
+                    live_dark = window._on_system_appearance_changed(True)
+                    self.assertIs(live_dark, window)
+                    self.assertEqual(Desktop_App._redrawn_windows, redrawn_before)
+                    self.assertTrue(window.isVisible())
+                    self.assertTrue(is_dark())
+                    self.assertEqual(window.appearance_switch.mode(), "system")
+                    self.assertEqual(window.appearance_switch.icon_name(), "moon")
+                    self.assertEqual(window.inputs["NODE_SIZE"].value(), edited_node_size)
+                    titlebar.assert_called_with(window, True)
+
+                    # 5. Live OS flip is ignored when APPEARANCE_MODE is pinned to "light".
+                    window.appearance_switch.appearance_changed.emit("light")
+                    flush_events(app)
+                    self.assertFalse(is_dark())
+                    self.assertIs(window._on_system_appearance_changed(True), window)
+                    self.assertFalse(is_dark())
+                    self.assertEqual(window.appearance_switch.mode(), "light")
+                    self.assertEqual(window.appearance_switch.icon_name(), "sun")
 
 
 class RunTimeTextTests(unittest.TestCase):

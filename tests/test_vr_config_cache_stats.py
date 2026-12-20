@@ -1288,20 +1288,26 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                     ):
                         self.assertIn(fragment, preview)
 
-                    # Theme changes (Dark, Blue, High Contrast) refresh accent button & preview card live.
+                    # Theme changes (Dark, Blue, High Contrast) switch live in place and refresh accent button & preview card.
                     orig_dark = Studio_Theme.is_dark()
                     orig_color = Studio_Theme.theme_color()
                     orig_hc = Studio_Theme.high_contrast()
+                    orig_mode = gui.appearance_switch.mode()
                     try:
                         for color, dark, hc in (("blue", True, False), ("green", False, True)):
-                            Studio_Theme.apply_studio_theme(app, color=color, dark=dark, high_contrast=hc)
+                            self.assertIs(gui.switch_theme_color(color), gui)
+                            self.assertIs(gui.switch_appearance_mode("dark" if dark else "light"), gui)
+                            self.assertIs(gui.switch_high_contrast(hc), gui)
                             app.processEvents()
-                            gui._refresh_theme_widgets()
                             self.assertIn(Studio_Theme.TOKENS["primary"], gui.btn_open_target_folder.styleSheet())
                             self.assertIn(Studio_Theme.TOKENS["primary_text"], gui.btn_open_target_folder.styleSheet())
                             self.assertIn(Studio_Theme.TOKENS["border"] if not hc else Studio_Theme.TOKENS["field_border"],
                                           gui.cache_preview_card.styleSheet())
+                            self.assertIn(Studio_Theme.TOKENS["text_muted"], gui.lbl_cache_preview.text())
                     finally:
+                        gui.switch_theme_color(orig_color)
+                        gui.switch_high_contrast(orig_hc)
+                        gui.switch_appearance_mode(orig_mode)
                         Studio_Theme.apply_studio_theme(app, color=orig_color, dark=orig_dark, high_contrast=orig_hc)
                         app.processEvents()
 
