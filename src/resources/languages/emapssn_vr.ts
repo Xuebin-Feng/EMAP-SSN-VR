@@ -14,10 +14,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Embedding:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>EFI alignment score</source>
         <translation type="unfinished"></translation>
     </message>
@@ -79,14 +75,6 @@
     </message>
     <message>
         <source>Physics:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>{count} nodes</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>{count} edges</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

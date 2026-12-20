@@ -1277,20 +1277,15 @@ VerifiedCache = collections.namedtuple(
 )
 
 
-def _portable_vr_session_path(path_value):
-    if not path_value:
-        return ""
-    text = str(path_value).strip()
-    if not text or text.lower() == "none":
-        return ""
-    try:
-        resolved = os.path.abspath(os.path.normpath(text))
-        root = os.path.abspath(os.path.normpath(_bootstrap_vr.PROJECT_ROOT))
-        if os.path.commonpath([root, resolved]) == root:
-            return os.path.relpath(resolved, root).replace("\\", "/")
-        return resolved
-    except ValueError:
-        return os.path.abspath(os.path.normpath(text))
+def _portable_vr_session_path(path_value, *, default_dir_key=None):
+    from desktop.Viewer_State import portable_session_path
+
+    return portable_session_path(
+        path_value,
+        directories=cfg,
+        project_root=_bootstrap_vr.PROJECT_ROOT,
+        default_dir_key=default_dir_key,
+    )
 
 
 def verify_layout_cache(cache_path, *, overrides=None):
@@ -1499,13 +1494,13 @@ def verify_layout_cache(cache_path, *, overrides=None):
                 layout_dimensions=dimensions,
                 layout_method=getattr(cfg, "LAYOUT_METHOD", "umap") or "umap",
                 umap_mode=bool(getattr(cfg, "UMAP_MODE", False)),
-                network_file=_portable_vr_session_path(network),
+                network_file=_portable_vr_session_path(network, default_dir_key="HDF5_DIR"),
                 network_sha256=manifest["compatibility"]["network_sha256"],
                 network_label=network_label,
                 network_type=network_metadata.network_type,
                 score_kind=network_metadata.score_kind,
-                msa_file=_portable_vr_session_path(getattr(cfg, "MSA_FILE", "")),
-                embedding_file=_portable_vr_session_path(getattr(cfg, "EMBED_FILE", "")),
+                msa_file=_portable_vr_session_path(getattr(cfg, "MSA_FILE", ""), default_dir_key="MSA_DIR"),
+                embedding_file=_portable_vr_session_path(getattr(cfg, "EMBED_FILE", ""), default_dir_key="EMBED_DIR"),
                 alignment_score=getattr(cfg, "ALIGNMENT_SCORE", None),
                 normalization=getattr(cfg, "NORM_MODE", None),
                 alignment_reference_id=getattr(cfg, "ALIGNMENT_REFERENCE", ""),

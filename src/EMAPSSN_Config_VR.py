@@ -1592,7 +1592,7 @@ if __name__ == "__main__":
             # 1. MSA (+ status badge + Reference ID / Offset)
             msa_raw = str(session_config.get("msa_file") or "").strip()
             if msa_raw:
-                msa_name = os.path.basename(msa_raw) or msa_raw
+                msa_name = cache_manifest.cross_platform_basename(msa_raw) or msa_raw
                 msa_parts = [html.escape(wrappable(msa_name))]
                 if info.get("msa_exists") is True:
                     msa_parts.append(
@@ -1624,7 +1624,7 @@ if __name__ == "__main__":
             # 2. Embedding (+ status badge or (none))
             embed_raw = str(session_config.get("embedding_file") or "").strip()
             if embed_raw:
-                embed_name = os.path.basename(embed_raw) or embed_raw
+                embed_name = cache_manifest.cross_platform_basename(embed_raw) or embed_raw
                 embed_parts = [html.escape(wrappable(embed_name))]
                 if info.get("embedding_exists") is True:
                     embed_parts.append(
@@ -2558,9 +2558,18 @@ if __name__ == "__main__":
                 else:
                     text_value = str(value)
                     if key in {"NODE_FASTA_FILE", "MSA_FILE", "EMBED_FILE", "INPUT_HDF5"}:
-                        text_value = os.path.basename(text_value)
-                        if text_value and widget.findText(text_value) < 0:
-                            widget.addItem(text_value)
+                        text_value = cache_manifest.cross_platform_basename(text_value)
+                        if text_value:
+                            existing_idx = widget.findText(text_value)
+                            if existing_idx < 0 and os.path.normcase("A") == "a":
+                                target_folded = os.path.normcase(text_value)
+                                for idx in range(widget.count()):
+                                    if os.path.normcase(widget.itemText(idx)) == target_folded:
+                                        existing_idx = idx
+                                        text_value = widget.itemText(idx)
+                                        break
+                            if existing_idx < 0:
+                                widget.addItem(text_value)
                     widget.setCurrentText(text_value)
             elif isinstance(widget, QPushButton) and widget.isCheckable():
                 widget.setChecked(bool(value))
@@ -3721,7 +3730,7 @@ if __name__ == "__main__":
             if value is None or (isinstance(value, str) and not value.strip()):
                 return none_label
             if key in ("MSA_FILE", "EMBED_FILE"):
-                return os.path.basename(str(value)) or str(value)
+                return cache_manifest.cross_platform_basename(str(value)) or str(value)
             if key == "ALIGNMENT_SCORE":
                 score_names = {
                     "global": translate("Config", "global (Needleman-Wunsch)", "alignment score mode"),
@@ -3842,7 +3851,11 @@ if __name__ == "__main__":
             """
             if not isinstance(session_config, dict):
                 return
-            mapped = session_config_to_viewer_settings(session_config)
+            mapped = session_config_to_viewer_settings(
+                session_config,
+                project_root=PROJECT_ROOT,
+                directories=self._cache_inspection_directories(),
+            )
             if not mapped:
                 return
             network_type = str(session_config.get("network_type") or "alignment").strip().lower()
@@ -4908,8 +4921,9 @@ if __name__ == "__main__":
             msa_files = [f for f in os.listdir(msa_dir_path) if f.endswith('.fasta') or f.endswith('.h5')] if os.path.exists(msa_dir_path) else []
             self.cb_msa.addItems([""] + msa_files)
             msa_val = globals().get("MSA_FILE") or ""
-            if os.path.basename(msa_val) in msa_files:
-                self.cb_msa.setCurrentText(os.path.basename(msa_val))
+            msa_base = cache_manifest.cross_platform_basename(msa_val)
+            if msa_base in msa_files:
+                self.cb_msa.setCurrentText(msa_base)
             msa_container = build_file_combo_with_folder_btn(
                 self.cb_msa, "MSA_DIR", msa_dir_path, badge_key="MSA_FILE"
             )
@@ -4925,8 +4939,9 @@ if __name__ == "__main__":
             embed_files = [f for f in os.listdir(embed_dir_path) if f.endswith('.h5')] if os.path.exists(embed_dir_path) else []
             self.cb_embed.addItems([""] + embed_files)
             embed_val = globals().get("EMBED_FILE") or ""
-            if os.path.basename(embed_val) in embed_files:
-                self.cb_embed.setCurrentText(os.path.basename(embed_val))
+            embed_base = cache_manifest.cross_platform_basename(embed_val)
+            if embed_base in embed_files:
+                self.cb_embed.setCurrentText(embed_base)
             embed_container = build_file_combo_with_folder_btn(
                 self.cb_embed, "EMBED_DIR", embed_dir_path, badge_key="EMBED_FILE"
             )
