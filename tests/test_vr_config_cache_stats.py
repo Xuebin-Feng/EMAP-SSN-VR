@@ -1467,7 +1467,10 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                     self.assertEqual(gui.spin_top.optionalValue(), 10.0)
                     self.assertEqual(gui.spin_min_occ.value(), 15.0)
 
-                    self.assertEqual(value(gui.profile_selectors["simulation_physics"]), "(custom)")
+                    self.assertEqual(
+                        value(gui.profile_selectors["simulation_physics"]),
+                        namespace["CACHE_LOADED_PROFILE"],
+                    )
                     self.assertTrue(gui.inputs["SPRING_K"].isEnabled())
                     self.assertAlmostEqual(gui.inputs["SPRING_K"].value(), 7.5, places=2)
                     self.assertAlmostEqual(gui.inputs["COULOMB_K"].value(), 14.0, places=2)
@@ -1521,6 +1524,10 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                     restored._cache_recheck_timer.stop()
                     app.processEvents()
                     self.assertTrue(restored.cb_cache_file.currentData().endswith("version_00.h5"))
+                    self.assertEqual(
+                        value(restored.profile_selectors["simulation_physics"]),
+                        namespace["CACHE_LOADED_PROFILE"],
+                    )
                     self.assertEqual(value(restored.cb_score_mode), "global")
                     self.assertEqual(restored.spin_top.optionalValue(), 25.0)
                     self.assertAlmostEqual(restored.inputs["SPRING_K"].value(), 11.5, places=2)
@@ -1621,6 +1628,200 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                         w.close()
                         w.deleteLater()
                     app.processEvents()
+
+    def test_physics_saved_config_loaded_from_cache_profile_lifecycle(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as project:
+            # Seed custom VR physics settings before starting the VR Config session.
+            vr_settings_path = Path(project) / "opt_vr" / "viewer_settings_vr.json"
+            vr_settings_path.parent.mkdir(parents=True, exist_ok=True)
+            vr_settings_path.write_text(
+                json.dumps(
+                    {
+                        "SPRING_K": 16.5,
+                        "DAMPING": 0.74,
+                        "AUTO_DT": False,
+                        "DT": 0.015,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            with vr_config_session(project_root=project) as session:
+                gui = session.window
+                namespace = session.namespace
+                app = session.app
+                cache_manifest = namespace["cache_manifest"]
+                select = namespace["select_combo_value"]
+                value = namespace["combo_value"]
+                cache_profile = namespace["CACHE_LOADED_PROFILE"]
+                self.assertEqual(cache_profile, "(loaded from cache)")
+                ws = self._setup_workspace(project, namespace)
+                workers = []
+                window_globals = gui._request_cache_discovery.__globals__
+
+                class DeferredHashWorker(window_globals["CacheHashWorker"]):
+                    def start(self):
+                        workers.append(self)
+
+                orig_worker = window_globals["CacheHashWorker"]
+                window_globals["CacheHashWorker"] = DeferredHashWorker
+                try:
+                    compat = cache_manifest.build_workspace_compatibility(
+                        ws["seq_fp"]["sha256"], ws["net_fp"]["sha256"], layout_mode="physics_3d"
+                    )
+                    manifest = cache_manifest.build_workspace_manifest(
+                        ws["seq_fp"], ws["net_fp"], compat, network_type="alignment"
+                    )
+                    folder = ws["layouts_dir"] / "set_[ankh_large]_SSN_3D"
+                    cache_manifest.write_manifest_atomic(folder, manifest)
+                    sc = {
+                        "schema_version": 2,
+                        "saved_at_utc": "2026-12-19T14:10:00Z",
+                        "layout_dimensions": 3,
+                        "layout_method": "ssn",
+                        "network_type": "alignment",
+                        "msa_file": "Input_Files/Multiple_Alignments/set_msa.fasta",
+                        "embedding_file": "",
+                        "alignment_score": "local",
+                        "normalization": "shorter_sequence",
+                        "alignment_reference_id": "a1",
+                        "alignment_offset": 5,
+                        "top_edge_percent": 10.0,
+                        "similarity_threshold": None,
+                        "min_occupancy_percent": 15.0,
+                        "physics": {
+                            "LAYOUT_DEVICE_SELECTION": "auto",
+                            "SPRING_K": 7.5,
+                            "COULOMB_K": 14.0,
+                            "COULOMB_CUTOFF": 25.0,
+                            "DAMPING": 0.85,
+                            "DT": 0.02,
+                            "AUTO_DT": True,
+                            "MAX_STEPS": 4000,
+                            "RMSD_THRESHOLD": 0.0005,
+                            "PERCENTAGE_DROP_THRESHOLD": 0.25,
+                            "RMSD_WINDOW": 80,
+                            "ENABLE_PROGRESSIVE_SIMULATION": True,
+                            "PACKING_GEOMETRY": "circle",
+                            "PACKING_GRID_SIZE": 12.0,
+                        },
+                    }
+                    self._write_v2_cache(folder / "version_00.h5", manifest["manifest_id"], sc)
+
+                    phys_combo = gui.profile_selectors["simulation_physics"]
+                    phys_content = gui.profile_content_widgets["simulation_physics"]
+
+                    # Before selecting a cache: (loaded from cache) is absent and custom VR values are active.
+                    self.assertEqual(phys_combo.findData(cache_profile), -1)
+                    self.assertEqual(value(phys_combo), "(custom)")
+                    self.assertAlmostEqual(gui.inputs["SPRING_K"].value(), 16.5, places=2)
+                    self.assertAlmostEqual(gui.inputs["DAMPING"].value(), 0.74, places=2)
+                    self.assertEqual(gui.inputs["DT"].text(), "0.015")
+                    self.assertFalse(gui.inputs["AUTO_DT"].isChecked())
+
+                    # Discover and auto-select the saved 3D cache -> Tab 2 shows (loaded from cache), editable.
+                    gui.cb_fasta.refresh_callback()
+                    gui.cb_hdf5.refresh_callback()
+                    gui.cb_msa.refresh_callback()
+                    gui.cb_fasta.setCurrentText("set.fasta")
+                    gui.cb_hdf5.setCurrentText("set_[ankh_large]_network.h5")
+                    workers[-1].run()
+                    app.processEvents()
+
+                    self.assertGreaterEqual(phys_combo.findData(cache_profile), 0)
+                    self.assertEqual(value(phys_combo), cache_profile)
+                    self.assertEqual(phys_combo.currentText(), "(loaded from cache)")
+                    self.assertTrue(phys_content.isEnabled())
+                    self.assertTrue(gui.inputs["SPRING_K"].isEnabled())
+                    self.assertTrue(gui.cb_layout_device.isEnabled())
+                    self.assertAlmostEqual(gui.inputs["SPRING_K"].value(), 7.5, places=2)
+                    self.assertTrue(gui.inputs["AUTO_DT"].isChecked())
+                    self.assertFalse(gui.inputs["DT"].isEnabled())
+                    self.assertEqual(gui._active_cache_overrides, {})
+
+                    # Editing a Tab 2 field keeps (loaded from cache) selected and raises an override badge.
+                    gui.inputs["SPRING_K"].setValue(11.5)
+                    gui.cb_msa.setCurrentText("")
+                    app.processEvents()
+                    self.assertEqual(value(phys_combo), cache_profile)
+                    self.assertTrue(gui.override_badges["SPRING_K"].active)
+                    self.assertTrue(gui.override_badges["MSA_FILE"].active)
+
+                    # Explicitly choosing (default) locks Tab 2 and flags differences from cache.
+                    select(phys_combo, "(default)")
+                    app.processEvents()
+                    self.assertEqual(value(phys_combo), "(default)")
+                    self.assertFalse(phys_content.isEnabled())
+                    self.assertFalse(gui.cb_layout_device.isEnabled())
+                    self.assertTrue(gui.override_badges["SPRING_K"].active)
+                    self.assertTrue(gui.override_badges["AUTO_DT"].active)
+
+                    # Explicitly choosing (custom) unlocks Tab 2, restores custom values, and flags differences.
+                    select(phys_combo, "(custom)")
+                    app.processEvents()
+                    self.assertEqual(value(phys_combo), "(custom)")
+                    self.assertTrue(phys_content.isEnabled())
+                    self.assertTrue(gui.cb_layout_device.isEnabled())
+                    self.assertAlmostEqual(gui.inputs["SPRING_K"].value(), 16.5, places=2)
+                    self.assertTrue(gui.inputs["DT"].isEnabled())
+                    self.assertTrue(gui.override_badges["SPRING_K"].active)
+
+                    # Re-selecting (loaded from cache) restores cache physics and clears all Tab 2 ! badges
+                    # while keeping Tab 1 MSA_FILE override active.
+                    select(phys_combo, cache_profile)
+                    app.processEvents()
+                    self.assertEqual(value(phys_combo), cache_profile)
+                    self.assertTrue(phys_content.isEnabled())
+                    self.assertTrue(gui.cb_layout_device.isEnabled())
+                    self.assertAlmostEqual(gui.inputs["SPRING_K"].value(), 7.5, places=2)
+                    self.assertTrue(gui.inputs["AUTO_DT"].isChecked())
+                    self.assertFalse(gui.inputs["DT"].isEnabled())
+                    for key in namespace["VR_PHYSICS_PROFILE_DEFAULTS"]:
+                        self.assertNotIn(key, gui._active_cache_overrides, key)
+                    self.assertIn("MSA_FILE", gui._active_cache_overrides)
+                    self.assertTrue(gui.override_badges["MSA_FILE"].active)
+
+                    # Saving while (loaded from cache) is selected NEVER persists "(loaded from cache)" or
+                    # overwrites viewer_settings_vr.json's custom physics values!
+                    gui.inputs["SPRING_K"].setValue(11.5)
+                    app.processEvents()
+                    self.assertTrue(gui.save_settings())
+                    saved_vr = json.loads(Path(namespace["DEFAULT_SETTINGS_FILE"]).read_text(encoding="utf-8"))
+                    self.assertNotIn(cache_profile, json.dumps(saved_vr))
+                    self.assertAlmostEqual(saved_vr["SPRING_K"], 16.5, places=2)
+                    self.assertAlmostEqual(saved_vr["DAMPING"], 0.74, places=2)
+                    self.assertFalse(saved_vr["AUTO_DT"])
+                    self.assertAlmostEqual(saved_vr["DT"], 0.015, places=4)
+                    saved_phys_dir = gui._saved_config_root() / "simulation_physics"
+                    self.assertFalse((saved_phys_dir / f"{cache_profile}.json").exists())
+
+                    # Switching back to New Layout removes (loaded from cache) and restores pre-cache (custom) values!
+                    gui.cb_cache_file.setCurrentIndex(0)
+                    app.processEvents()
+                    self.assertEqual(phys_combo.findData(cache_profile), -1)
+                    self.assertEqual(value(phys_combo), "(custom)")
+                    self.assertTrue(phys_content.isEnabled())
+                    self.assertAlmostEqual(gui.inputs["SPRING_K"].value(), 16.5, places=2)
+                    self.assertAlmostEqual(gui.inputs["DAMPING"].value(), 0.74, places=2)
+                    self.assertEqual(gui.inputs["DT"].text(), "0.015")
+                    self.assertFalse(gui.inputs["AUTO_DT"].isChecked())
+
+                    # Also verify pre-cache (default) read-only state round-trips across saved cache -> New Layout.
+                    select(phys_combo, "(default)")
+                    app.processEvents()
+                    self.assertFalse(phys_content.isEnabled())
+                    gui.cb_cache_file.setCurrentIndex(1)
+                    app.processEvents()
+                    self.assertEqual(value(phys_combo), cache_profile)
+                    self.assertTrue(phys_content.isEnabled())
+                    self.assertAlmostEqual(gui.inputs["SPRING_K"].value(), 7.5, places=2)
+                    gui.cb_cache_file.setCurrentIndex(0)
+                    app.processEvents()
+                    self.assertEqual(phys_combo.findData(cache_profile), -1)
+                    self.assertEqual(value(phys_combo), "(default)")
+                    self.assertFalse(phys_content.isEnabled())
+                finally:
+                    window_globals["CacheHashWorker"] = orig_worker
 
 
 if __name__ == "__main__":

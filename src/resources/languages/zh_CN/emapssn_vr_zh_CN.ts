@@ -100,7 +100,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="obsolete">缺失</translation>
     </message>
     <message>
-        <location line="+1525"/>
+        <location line="+1545"/>
         <source>(Ref: {reference}{offset})</source>
         <extracomment>Layout dimensionality is fixed: the VR viewer has no 2D mode, exactly as the desktop viewer has no 3D one. Settings that belong to the Python/VR client bridge. The desktop program has no equivalent, so they are declared here rather than in the shared schema. Settings the desktop viewer draws but the VR client does not. Keeping a control for them would invite tuning something with no effect: nothing in the VR runtime reads any of these, and no shared command does either. The bridge settings sit on the Visual Effects tab, so they share its profile group rather than forming one of their own.</extracomment>
         <translation type="unfinished">（参考：{reference}{offset}）</translation>
@@ -223,12 +223,12 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
     </message>
     <message>
         <location line="-22"/>
-        <location line="+2974"/>
+        <location line="+3155"/>
         <source>Cache:</source>
         <translation type="unfinished">缓存：</translation>
     </message>
     <message>
-        <location line="-2955"/>
+        <location line="-3136"/>
         <source>No embedded session metadata.</source>
         <translation type="unfinished">无内嵌会话元数据。</translation>
     </message>
@@ -245,7 +245,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="obsolete">已缓存布局：{count}</translation>
     </message>
     <message>
-        <location line="+1279"/>
+        <location line="+1449"/>
         <source>Target folder: {folder} (not created yet)</source>
         <translation type="unfinished">目标文件夹：{folder}（尚未创建）</translation>
     </message>
@@ -336,7 +336,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="unfinished">查看器及其命令控制台会继续运行，便于调试。</translation>
     </message>
     <message>
-        <location line="+138"/>
+        <location line="+142"/>
         <source>3D workspace cache folder for the selected sequence set, network, and layout method.</source>
         <translation type="unfinished">所选序列集、网络和布局方法对应的三维工作区缓存文件夹。</translation>
     </message>
@@ -361,7 +361,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="unfinished">仅当“所选缓存文件”设为 `{entry}` 时可编辑。</translation>
     </message>
     <message>
-        <location line="+1184"/>
+        <location line="+1191"/>
         <source>Compatible Folder: {folder}</source>
         <translation type="unfinished">兼容文件夹：{folder}</translation>
     </message>
@@ -383,7 +383,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="obsolete">关闭</translation>
     </message>
     <message>
-        <location line="-1085"/>
+        <location line="-1092"/>
         <location line="+23"/>
         <location line="+22"/>
         <source>Overridden from cache (saved: {value})</source>
@@ -405,7 +405,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="unfinished">步长：{value}</translation>
     </message>
     <message>
-        <location line="+154"/>
+        <location line="+146"/>
         <source>Open 3D Workspace Cache Folder
 Folder: {folder}
 Path: {path}
@@ -428,7 +428,7 @@ A new 3D workspace folder will be created when generating a layout.</source>
     </message>
     <message>
         <location line="+8"/>
-        <location line="+777"/>
+        <location line="+792"/>
         <source>Open 3D Workspace Cache Folder</source>
         <translation type="unfinished">打开三维工作区缓存文件夹</translation>
     </message>
@@ -454,7 +454,7 @@ A new 3D workspace folder will be created when generating a layout.</source>
         <translation type="obsolete">从缓存目录中选择预先计算的三维布局坐标缓存文件（`.h5`）。</translation>
     </message>
     <message>
-        <location line="-1512"/>
+        <location line="-1519"/>
         <source>Can be specified as a standard color name or hex code (e.g. `grey`, `#333333`).</source>
         <translation type="unfinished">可指定为标准颜色名称或十六进制代码（如 `grey`、`#333333`）。</translation>
     </message>
@@ -523,7 +523,7 @@ A new 3D workspace folder will be created when generating a layout.</source>
         <translation type="obsolete">使用 UMAP 流形学习直接根据序列距离计算三维坐标。</translation>
     </message>
     <message>
-        <location line="+2724"/>
+        <location line="+2731"/>
         <source>Quit with VR Client:</source>
         <translation type="unfinished">随 VR 客户端退出：</translation>
     </message>
@@ -571,7 +571,7 @@ A new 3D workspace folder will be created when generating a layout.</source>
 <context>
     <name>Message</name>
     <message>
-        <location line="-6161"/>
+        <location line="-6362"/>
         <source>No VR client is installed in this folder (vr_client.json is missing or unreadable). Save &amp; Run downloads the pinned release into player/, as install_vr.bat does; or choose the folder that holds EMAP-SSN-VR.exe.</source>
         <extracomment>The taskbar identity of this window and its process, which is not the ID of any shortcut, as the main program&apos;s (desktop.Desktop_App.APP_USER_MODEL_IDS says why), and not Config&apos;s, so the two windows group apart. The launcher sets the same ID for its process (Desktop_Launcher_VR.VR_CONFIG_APP_USER_MODEL_ID); tests keep them in step. What EMAP-SSN.exe is asked for to start this window, and the batch file it falls back to (which takes no word). VR Config&apos;s own texts are in opt_vr&apos;s catalog, emapssn_vr; the texts it shares with the desktop Config come from the main catalog. The window and taskbar icon is opt_vr&apos;s own logo, the parent&apos;s Config logo with a VR headset. The parent&apos;s Config logo stands in if it is missing. The VR client connection tooltip. The viewer passes VR Client Host and Port to the client it launches, so the two ends always agree; the endpoint recorded in the build is only where a client started by hand dials. The notes are Messages: str() is English, and the window shows display_text().</extracomment>
         <translation type="unfinished">此文件夹中没有安装 VR 客户端（vr_client.json 不存在或无法读取）。“保存并运行”会像 install_vr.bat 一样把指定版本下载到 player/ 中；也可以选择存放 EMAP-SSN-VR.exe 的文件夹。</translation>
