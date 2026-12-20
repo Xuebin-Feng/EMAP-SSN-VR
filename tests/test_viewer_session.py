@@ -371,11 +371,16 @@ class SessionRestoreTests(unittest.TestCase):
 class HelpTextTests(unittest.TestCase):
     def test_a_stub_is_summarised_for_users(self):
         output = run_command(make_viewer(), "help")
-        for name in ("agent", "cutoff", "esmfold", "play", "print", "repack", "tree", "zoom"):
+        for name in ("agent", "esmfold", "print", "tree", "zoom"):
             with self.subTest(command=name):
                 # Local commands are listed as "    <name> [aliases]  <summary>".
                 line = next(row for row in output.splitlines() if row.split()[:1] == [name])
                 self.assertIn("Not available in the VR viewer", line)
+                self.assertNotIn("instead of crashing", line)
+        for name in ("cutoff", "play", "repack"):
+            with self.subTest(command=name, live_vr=True):
+                line = next(row for row in output.splitlines() if row.split()[:1] == [name])
+                self.assertNotIn("Not available in the VR viewer", line)
                 self.assertNotIn("instead of crashing", line)
 
     def test_an_override_points_at_its_own_usage(self):

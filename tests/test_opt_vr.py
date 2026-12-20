@@ -1366,24 +1366,27 @@ class DisabledCommandTests(unittest.TestCase):
                 self.statuses.append(status)
 
         viewer = build_viewer()
-        for name in ("agent", "cutoff", "esmfold", "play", "print", "repack", "threshold", "tree", "zoom"):
+        for name in ("agent", "esmfold", "print", "tree", "zoom"):
             with self.subTest(command=name):
                 outcomes = Outcomes()
                 with Viewer_Command_Portal.bind(outcomes):
                     run_command(viewer, name)
                 self.assertIn("failed", outcomes.statuses)
 
-    def test_desktop_layout_commands_refuse_cleanly_without_changing_positions(self):
+    def test_ssn_layout_commands_refuse_cleanly_in_umap_mode_without_changing_positions(self):
         viewer = build_viewer()
         before_pos = viewer.pos.copy()
+        saved_umap = getattr(cfg, "UMAP_MODE", False)
+        cfg.UMAP_MODE = True
+        self.addCleanup(setattr, cfg, "UMAP_MODE", saved_umap)
         for command, expected in (
-            ("play", "play is not available in the VR viewer"),
-            ("play stop", "play is not available in the VR viewer"),
-            ("repack", "repack is not available in the VR viewer"),
-            ("repack circle", "repack is not available in the VR viewer"),
-            ("cutoff", "cutoff is not available in the VR viewer"),
-            ("cutoff 0.5", "cutoff is not available in the VR viewer"),
-            ("threshold 50%", "cutoff is not available in the VR viewer"),
+            ("play", "SSN mode only"),
+            ("play until 1e-3", "SSN mode only"),
+            ("repack", "SSN mode only"),
+            ("repack circle", "SSN mode only"),
+            ("cutoff", "SSN mode only"),
+            ("cutoff 0.5", "SSN mode only"),
+            ("threshold 50%", "SSN mode only"),
         ):
             with self.subTest(command=command):
                 output = run_command(viewer, command)

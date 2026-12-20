@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import collections
+import contextlib
 import copy
+import io
 import socket
 import struct
 import math
@@ -42,12 +44,21 @@ _bootstrap_vr.install_settings_alias(cfg)
 
 import Command_Declarations
 import Command_Engine
+import Protocol_V2_VR
 import Viewer_Utils_VR as utils
 import Player_Build_VR
 import Background_Job_Scheduler_VR
 import Alignment_Manager
 import Embedding_Manager
-from desktop.Viewer_State import resolve_selected_cache
+from desktop.Viewer_State import (
+    build_maximum_spanning_forest,
+    capture_cutoff_snapshot,
+    resolve_selected_cache,
+    slice_edges_at_cutoff,
+)
+
+#: Seconds to wait after accept() for a Protocol v2 client hello before v1 fallback.
+NEGOTIATION_TIMEOUT = Protocol_V2_VR.DEFAULT_NEGOTIATION_TIMEOUT
 
 
 def _initial_node_rgba():
@@ -234,13 +245,35 @@ class HeadlessViewer:
             self.history_file = os.path.join(history_dir, "command_history.txt")
             
         self.history_index = len(self.command_history)
+        self._state_lock = threading.RLock()
+        self._command_lock = threading.RLock()
         self.update_queue = queue.Queue()
-        #: The visibility the newest state packet carried, or that a client
-        #: receives on connect; update_selection_visual compares against it.
+        self.v2_outbound = Protocol_V2_VR.OutboundFrameQueue()
+        self.client_protocol_version = 1
+        self.client_capabilities = ()
+        self._pos_seq = 0
+        self._last_sent_pos = None
+        #: The visibility and selection the newest state packet carried, or that a
+        #: client receives on connect; update_selection_visual compares against them.
         self._packet_visible = self.visible_mask.copy()
+        self._packet_selected = []
         self.edges = None  # Full edge list retained for commands
-        #: The edge threshold `hide single` applies (the desktop's slider).
+        self.edge_scores = None
+        self.render_edges = None
+        self.render_edge_scores = None
+        self._edge_order_cache = None
+        #: The edge threshold `cutoff` / `hide single` applies, and Effective Cutoff toggle.
         self.current_slider_threshold = _initial_edge_threshold()
+        self.slider_cutoff_active = False
+        self.current_slider_percent = None
+        self.min_threshold = None
+        self.max_threshold = None
+        #: Qt-free 3D live SSN physics controller (created lazily on demand).
+        self.live_sim = None
+        #: Active interactive 3D node grab session (from VR client), or None.
+        self._active_drag = None
+        self._panel_cmd_queue = None
+        self._panel_cmd_thread = None
         #: Runs `label`, `logo` and `identity` artifacts, as the desktop's scheduler does.
         self.background_job_scheduler = Background_Job_Scheduler_VR.BackgroundJobScheduler(
             say=_console_message
@@ -320,12 +353,171 @@ class HeadlessViewer:
         # A node the restored state hides cannot stay selected.
         self.selected_indices = [i for i in self.selected_indices if self.visible_mask[i]]
 
-    def _save_state(self):
-        self.undo_stack.append(self._get_current_state())
+    @property
+    def selected_nodes(self):
+        """Alias of ``selected_indices`` for VR selection sync callers."""
+        return self.selected_indices
+
+    @selected_nodes.setter
+    def selected_nodes(self, value):
+        self.selected_indices = list(value)
+
+    @property
+    def effective_cutoff(self):
+        """Whether Effective Cutoff is ON for play, repack, cluster, subcluster, hide single."""
+        return bool(self.slider_cutoff_active)
+
+    @effective_cutoff.setter
+    def effective_cutoff(self, value):
+        self.slider_cutoff_active = bool(value)
+
+    @property
+    def active_threshold(self):
+        """Alias of ``current_slider_threshold``."""
+        return self.current_slider_threshold
+
+    @active_threshold.setter
+    def active_threshold(self, value):
+        self.current_slider_threshold = value
+
+    def _push_undo_snapshot(self, snapshot):
+        self.undo_stack.append(snapshot)
         if len(self.undo_stack) > self.max_history:
             self.undo_stack.pop(0)
         self.redo_stack.clear()
-        
+
+    def _save_state(self):
+        self._push_undo_snapshot(self._get_current_state())
+
+    def get_live_sim(self):
+        """Return this viewer's Qt-free 3D live simulation controller, creating it lazily."""
+        if self.live_sim is None:
+            import Live_Sim_3D_VR
+            self.live_sim = Live_Sim_3D_VR.LiveSim3DController(self, report=_console_message)
+        return self.live_sim
+
+    def shutdown_live_sim(self):
+        """Stop any running 3D live simulation cleanly on viewer shutdown."""
+        if self.live_sim is not None and self.live_sim.running:
+            self.live_sim.stop(push_undo=False)
+
+    def _get_or_build_edge_order_and_msf(self):
+        """Build or reuse descending-sorted edge order and MSF for cutoff/live-sim queries."""
+        edges = self.edges
+        scores = self.edge_scores
+        key = (
+            id(edges),
+            0 if edges is None else len(edges),
+            id(scores),
+            0 if scores is None else len(scores),
+        )
+        if self._edge_order_cache is not None and self._edge_order_cache[0] == key:
+            return self._edge_order_cache[1], self._edge_order_cache[2], self._edge_order_cache[3]
+        import Live_Sim_3D_VR
+        order = Live_Sim_3D_VR.SortedEdgeOrderVR(edges, scores)
+        msf_edges, msf_scores = build_maximum_spanning_forest(
+            self.n_nodes, order.edges, order.scores
+        )
+        self._edge_order_cache = (key, order, msf_edges, msf_scores)
+        return order, msf_edges, msf_scores
+
+    def cutoff_bounds(self):
+        """Return ``(min_threshold, max_threshold)`` for this network's loaded edge scores."""
+        scores = getattr(self, "edge_scores", None)
+        if scores is None or len(scores) == 0:
+            return None, None
+        arr = np.asarray(scores, dtype=np.float64).reshape(-1)
+        finite = arr[np.isfinite(arr)]
+        if finite.size == 0:
+            return None, None
+        min_val = float(np.min(finite))
+        max_val = float(np.max(finite))
+        for candidate in (getattr(self, "min_threshold", None), getattr(cfg, "SIMILARITY_THRESHOLD", None)):
+            if candidate is not None:
+                try:
+                    c = float(candidate)
+                    if math.isfinite(c) and c < min_val:
+                        min_val = c
+                except (TypeError, ValueError):
+                    pass
+        return min_val, max_val
+
+    def set_slider_cutoff_active(self, active):
+        """Enable or disable Effective Cutoff mode."""
+        self.slider_cutoff_active = bool(active)
+
+    def effective_edges_and_scores(self, snapshot=None):
+        """Return ``(edges, edge_scores)`` filtered by Effective Cutoff when active."""
+        snap = capture_cutoff_snapshot(self) if snapshot is None else snapshot
+        if not snap.active or snap.threshold is None or self.edges is None or len(self.edges) == 0:
+            return slice_edges_at_cutoff(self.edges, self.edge_scores, False, None)
+        order, _msf_edges, _msf_scores = self._get_or_build_edge_order_and_msf()
+        return slice_edges_at_cutoff(
+            self.edges, self.edge_scores, True, snap.threshold, edge_order=order
+        )
+
+    def _notify_cutoff_consumers(self):
+        """Propagate cutoff or Effective Cutoff changes to live 3D sim and v2 clients."""
+        if self.live_sim is not None and self.live_sim.running:
+            self.live_sim.notify_cutoff_changed()
+        self.push_status()
+
+    def build_status_payload(self, *, playing=None, step=None, rmsd=None, status_text=None):
+        """Build a JSON-safe Protocol v2 ``0x05 STATUS_JSON`` telemetry dictionary."""
+        sim = self.live_sim
+        if playing is None:
+            playing = bool(sim.running) if sim is not None else False
+        if step is None:
+            step = int(sim.step_count) if sim is not None else 0
+        if rmsd is None and sim is not None:
+            rmsd = sim.avg_rmsd
+        return Protocol_V2_VR.build_status_payload(
+            playing=playing,
+            step=step,
+            rmsd=rmsd,
+            effective_cutoff=self.slider_cutoff_active,
+            cutoff_bounds=self.cutoff_bounds(),
+            current_threshold=self.current_slider_threshold,
+            status_text=status_text,
+        )
+
+    def push_status(self, *, playing=None, step=None, rmsd=None, status_text=None):
+        """Send latest-wins ``0x05 STATUS_JSON`` telemetry to a connected v2 client."""
+        if self.client_protocol_version >= 2:
+            self.v2_outbound.set_status(
+                self.build_status_payload(
+                    playing=playing,
+                    step=step,
+                    rmsd=rmsd,
+                    status_text=status_text,
+                )
+            )
+
+    def push_positions(self, positions=None, *, xyzw=True):
+        """Send latest-wins ``0x03 POSITIONS_F32`` frame to a connected v2 client."""
+        target = getattr(self, "pos", None) if positions is None else positions
+        if target is None:
+            return
+        arr = np.asarray(target, dtype=np.float32)
+        if arr.ndim != 2 or arr.shape[1] not in (3, 4):
+            return
+        self._pos_seq = (self._pos_seq + 1) & 0xFFFFFFFF
+        self._last_sent_pos = arr[:, :3].copy() if arr.shape[1] == 4 else arr.copy()
+        if self.client_protocol_version >= 2:
+            self.v2_outbound.set_positions(self._pos_seq, arr, xyzw=xyzw)
+
+    def push_edges(self, render_edges=None, full_edges=None, render_scores=None, full_scores=None):
+        """Send latest-wins ``0x04 EDGES_UPDATE`` frame to a connected v2 client."""
+        if self.client_protocol_version < 2:
+            return
+        r_edges = self.render_edges if render_edges is None else render_edges
+        f_edges = self.edges if full_edges is None else full_edges
+        r_scores = self.render_edge_scores if render_scores is None else render_scores
+        f_scores = self.edge_scores if full_scores is None else full_scores
+        self.v2_outbound.set_edges(
+            r_edges, f_edges, render_scores=r_scores, full_scores=f_scores
+        )
+
     def _do_undo(self, announce=True):
         """Restore the previous state; True when there was one, as on the desktop.
 
@@ -333,6 +525,8 @@ class HeadlessViewer:
         the step nor sends the nodes and edges to the headset: the command
         calls _refresh_after_history once the steps are done.
         """
+        if self.live_sim is not None and self.live_sim.running:
+            self.live_sim.stop(push_undo=True)
         if not self.undo_stack:
             if announce:
                 print("Nothing to undo.")
@@ -351,6 +545,8 @@ class HeadlessViewer:
 
     def _do_redo(self, announce=True):
         """Reapply an undone state; True when there was one. announce is as for _do_undo."""
+        if self.live_sim is not None and self.live_sim.running:
+            self.live_sim.stop(push_undo=False)
         if not self.redo_stack:
             if announce:
                 print("Nothing to redo.")
@@ -631,15 +827,23 @@ class HeadlessViewer:
             self.node_render_order = new_order
         return changed
 
-    def update_nodes(self):
-        # Package state into JSON, flattened as docs/PROTOCOL.md specifies
+    def _build_state_packet(self, *, include_selection=False):
         packet = {
             "colors": self.current_colors.flatten().tolist(),
             "sizes": self.current_sizes.tolist(),
             "visible": self.visible_mask.tolist(),
             "globalSettings": self.get_global_settings(),
-            "transformState": self.get_transform_state()
+            "transformState": self.get_transform_state(),
         }
+        if include_selection:
+            packet["selectedIndices"] = [int(i) for i in self.selected_indices]
+        return packet
+
+    def update_nodes(self):
+        # Package state into JSON, flattened as docs/PROTOCOL.md specifies.
+        # Keep viewer.update_queue strictly on the 5-key v1 schema; v2 clients
+        # receive STATE_JSON with selectedIndices plus POSITIONS_F32 on layout moves.
+        packet = self._build_state_packet(include_selection=False)
         self._packet_visible = self.visible_mask.copy()
         if not self.is_connected:
             # Every packet carries the whole state, so with no client to send
@@ -647,100 +851,358 @@ class HeadlessViewer:
             # would otherwise pile up until a client connects.
             _discard_queued_packets(self.update_queue)
         self.update_queue.put(packet)
+        self.v2_outbound.notify_v1()
+
+        if self.client_protocol_version >= 2:
+            v2_packet = self._build_state_packet(include_selection=True)
+            self._packet_selected = list(v2_packet["selectedIndices"])
+            self.v2_outbound.set_state(v2_packet)
+            if hasattr(self, "pos") and self.pos is not None:
+                if self._last_sent_pos is None or not np.array_equal(self.pos, self._last_sent_pos):
+                    self.push_positions(self.pos)
         
     def update_edges(self):
         pass # Handled implicitly by the VR client when nodes update
 
     def update_selection_visual(self):
-        """Send the nodes when their visibility changed, as the desktop redraws them.
+        """Send the nodes when visibility (or v2 selection) changed.
 
-        Selection highlighting is handled locally by the VR client, but `hide`
-        changes the visibility and then calls only this and update_edges; the
-        desktop's version redraws the nodes, and so this sends them. A command
-        that only selects, or one that already called update_nodes, leaves the
-        visibility as the last packet carried it, and sends nothing more.
+        Selection highlighting is handled locally by v1 clients, so on v1 only
+        visibility changes queue a state packet. On Protocol v2, selection
+        changes also push ``STATE_JSON`` with ``selectedIndices`` to sync CLI
+        selections to the headset.
         """
         if not np.array_equal(self.visible_mask, self._packet_visible):
             self.update_nodes()
+            return
+        if self.client_protocol_version >= 2:
+            current_sel = [int(i) for i in self.selected_indices]
+            if current_sel != self._packet_selected:
+                v2_packet = self._build_state_packet(include_selection=True)
+                self._packet_selected = list(current_sel)
+                self.v2_outbound.set_state(v2_packet)
+
+    # --- Interactive 3D node grabbing handlers (wire coordinate frame) ---
+
+    def _valid_drag_indices(self, raw_indices):
+        if not isinstance(raw_indices, (list, tuple)):
+            return np.zeros(0, dtype=np.int64), []
+        valid = []
+        keep_positions = []
+        seen = set()
+        for pos_idx, item in enumerate(raw_indices):
+            try:
+                node_idx = int(item)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= node_idx < self.n_nodes and node_idx not in seen:
+                seen.add(node_idx)
+                valid.append(node_idx)
+                keep_positions.append(pos_idx)
+        return np.asarray(valid, dtype=np.int64), keep_positions
+
+    def _extract_direct_positions(self, raw_positions, keep_positions):
+        if not isinstance(raw_positions, (list, tuple)) or not keep_positions:
+            return None
+        if len(raw_positions) <= max(keep_positions):
+            return None
+        try:
+            picked = np.asarray([raw_positions[i] for i in keep_positions], dtype=np.float32)
+        except (TypeError, ValueError):
+            return None
+        if picked.ndim != 2 or picked.shape != (len(keep_positions), 3):
+            return None
+        if not np.isfinite(picked).all():
+            return None
+        return picked
+
+    def handle_node_drag_start(self, data):
+        """Begin an interactive 3D node grab (direct or rigid mode)."""
+        if not hasattr(self, "pos") or self.pos is None:
+            return
+        with self._state_lock:
+            if self._active_drag is not None:
+                self._finalize_active_drag(commit_undo=True, broadcast=False)
+            indices_arr, keep_pos = self._valid_drag_indices(data.get("indices", []))
+            if indices_arr.size == 0:
+                return
+            mode = str(data.get("mode", "direct")).strip().lower()
+            if mode not in ("direct", "rigid"):
+                mode = "direct"
+            pre_drag_state = self._get_current_state()
+            start_positions = self.pos[indices_arr].copy()
+            raw_pivot = data.get("pivot", [0.0, 0.0, 0.0])
+            try:
+                pivot = np.asarray(raw_pivot, dtype=np.float64).reshape(3)
+                if not np.isfinite(pivot).all():
+                    pivot = np.zeros(3, dtype=np.float64)
+            except (TypeError, ValueError):
+                pivot = np.zeros(3, dtype=np.float64)
+
+            changed = False
+            if mode == "direct" and "positions" in data:
+                direct_pos = self._extract_direct_positions(data.get("positions"), keep_pos)
+                if direct_pos is not None:
+                    self.pos[indices_arr] = direct_pos
+                    changed = not np.array_equal(direct_pos, start_positions)
+
+            self._active_drag = {
+                "indices": indices_arr,
+                "mode": mode,
+                "pre_drag_state": pre_drag_state,
+                "start_positions": start_positions,
+                "pivot": pivot,
+                "changed": changed,
+            }
+            if self.live_sim is not None and self.live_sim.running:
+                self.live_sim.set_pinned_nodes(indices_arr, self.pos[indices_arr])
+
+    def handle_node_drag_move(self, data):
+        """Stream updated wire positions for a directly dragged node subset."""
+        if not hasattr(self, "pos") or self.pos is None:
+            return
+        with self._state_lock:
+            indices_arr, keep_pos = self._valid_drag_indices(data.get("indices", []))
+            if indices_arr.size == 0:
+                return
+            direct_pos = self._extract_direct_positions(data.get("positions"), keep_pos)
+            if direct_pos is None:
+                return
+            if self._active_drag is None:
+                pre_drag_state = self._get_current_state()
+                self._active_drag = {
+                    "indices": indices_arr,
+                    "mode": "direct",
+                    "pre_drag_state": pre_drag_state,
+                    "start_positions": self.pos[indices_arr].copy(),
+                    "pivot": np.zeros(3, dtype=np.float64),
+                    "changed": False,
+                }
+            self.pos[indices_arr] = direct_pos
+            self._active_drag["changed"] = True
+            if self.live_sim is not None and self.live_sim.running:
+                self.live_sim.update_pinned_positions(indices_arr, direct_pos)
+
+    def handle_node_drag_rigid(self, data):
+        """Apply an O(1) rigid wire-frame transform to a large dragged selection."""
+        if not hasattr(self, "pos") or self.pos is None:
+            return
+        with self._state_lock:
+            drag = self._active_drag
+            if drag is None or drag["indices"].size == 0:
+                return
+            try:
+                delta = np.asarray(data.get("delta", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+                rotation = np.asarray(data.get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float64).reshape(4)
+                pivot = np.asarray(data.get("pivot", drag["pivot"]), dtype=np.float64).reshape(3)
+            except (TypeError, ValueError):
+                return
+            if not (np.isfinite(delta).all() and np.isfinite(rotation).all() and np.isfinite(pivot).all()):
+                return
+            new_pos = Protocol_V2_VR.apply_rigid_transform(
+                drag["start_positions"], pivot, rotation, delta
+            )
+            self.pos[drag["indices"]] = new_pos
+            drag["changed"] = True
+            if self.live_sim is not None and self.live_sim.running:
+                self.live_sim.update_pinned_positions(drag["indices"], new_pos)
+
+    def handle_node_drag_end(self, data):
+        """Apply final drag transform, unpin live sim, commit 1 undo step, and broadcast POSITIONS_F32."""
+        if not hasattr(self, "pos") or self.pos is None:
+            return
+        with self._state_lock:
+            drag = self._active_drag
+            if drag is None:
+                return
+            mode = str(data.get("mode", drag["mode"])).strip().lower()
+            if mode == "rigid" and ("delta" in data or "rotation" in data):
+                try:
+                    delta = np.asarray(data.get("delta", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+                    rotation = np.asarray(data.get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float64).reshape(4)
+                    pivot = np.asarray(data.get("pivot", drag["pivot"]), dtype=np.float64).reshape(3)
+                    if np.isfinite(delta).all() and np.isfinite(rotation).all() and np.isfinite(pivot).all():
+                        new_pos = Protocol_V2_VR.apply_rigid_transform(
+                            drag["start_positions"], pivot, rotation, delta
+                        )
+                        self.pos[drag["indices"]] = new_pos
+                        drag["changed"] = True
+                except (TypeError, ValueError):
+                    pass
+            elif "positions" in data:
+                indices_arr, keep_pos = self._valid_drag_indices(
+                    data.get("indices", drag["indices"].tolist())
+                )
+                direct_pos = self._extract_direct_positions(data.get("positions"), keep_pos)
+                if indices_arr.size > 0 and direct_pos is not None:
+                    self.pos[indices_arr] = direct_pos
+                    drag["changed"] = True
+            self._finalize_active_drag(commit_undo=True, broadcast=True)
+
+    def _finalize_active_drag(self, *, commit_undo=True, broadcast=True):
+        with self._state_lock:
+            drag = self._active_drag
+            if drag is None:
+                return
+            self._active_drag = None
+            indices = drag["indices"]
+            pre_state = drag["pre_drag_state"]
+            if self.live_sim is not None and self.live_sim.running:
+                self.live_sim.clear_pinned_nodes(indices, self.pos[indices])
+            if commit_undo and pre_state is not None and pre_state.get("pos") is not None:
+                if not np.array_equal(self.pos, pre_state["pos"]):
+                    self._push_undo_snapshot(pre_state)
+            if broadcast:
+                self.push_positions(self.pos)
+
+    def handle_client_selection(self, raw_indices):
+        """Apply a headset selection sync message, ignoring invalid/hidden indices."""
+        if not isinstance(raw_indices, (list, tuple)):
+            return
+        valid = []
+        seen = set()
+        for item in raw_indices:
+            try:
+                idx = int(item)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= idx < self.n_nodes and idx not in seen and bool(self.visible_mask[idx]):
+                seen.add(idx)
+                valid.append(idx)
+        valid.sort()
+        with self._state_lock:
+            self.selected_indices = valid
+            self._packet_selected = list(valid)
+
+    def _enqueue_panel_command(self, cmd_str):
+        """Dispatch an in-VR panel command on a serialized daemon worker thread."""
+        cmd_str = str(cmd_str or "").strip()
+        if not cmd_str:
+            return
+        if self.live_sim is not None:
+            self.live_sim.maybe_interrupt_from_panel(cmd_str)
+
+        with self._state_lock:
+            if self._panel_cmd_queue is None:
+                self._panel_cmd_queue = queue.Queue()
+            if self._panel_cmd_thread is None or not self._panel_cmd_thread.is_alive():
+                self._panel_cmd_thread = threading.Thread(
+                    target=self._panel_command_worker,
+                    name="VR-Panel-Commands",
+                    daemon=True,
+                )
+                self._panel_cmd_thread.start()
+            self._panel_cmd_queue.put(cmd_str)
+
+    def _panel_command_worker(self):
+        while True:
+            try:
+                cmd_str = self._panel_cmd_queue.get(timeout=0.5)
+            except queue.Empty:
+                if not self.running and not self.is_connected:
+                    return
+                continue
+            if cmd_str is None:
+                return
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                    self.process_command(cmd_str, record_history=False)
+            except Exception as exc:
+                buf.write(f"Command Error: {exc}\n")
+            output = buf.getvalue().strip()
+            if output:
+                CONSOLE.message(f"[VR Panel] > {cmd_str}\n{output}")
+            # Always push synchronized status back so the VR panel reflects outcomes cleanly.
+            status_line = None
+            if self.live_sim is None or not self.live_sim.running:
+                console_line = str(getattr(self.console_text, "text", "") or "").strip()
+                if console_line:
+                    status_line = console_line.splitlines()[0][:120]
+            self.push_status(status_text=status_line)
         
     def process_command(self, cmd_str, record_history=True):
         cmd_str = cmd_str.strip()
         if not cmd_str: return
         
-        # --- 0. FILE-BACKED HISTORY ---
-        # Only record if it's different from the very last command typed
-        if record_history:
-            if not self.command_history or self.command_history[-1] != cmd_str:
-                self.command_history.append(cmd_str)
-                try:
-                    os.makedirs(os.path.dirname(self.history_file), exist_ok=True)
-                    with open(self.history_file, "a", encoding="utf-8") as f:
-                        f.write(cmd_str + "\n")
+        with self._command_lock:
+            # --- 0. FILE-BACKED HISTORY ---
+            # Only record if it's different from the very last command typed
+            if record_history:
+                if not self.command_history or self.command_history[-1] != cmd_str:
+                    self.command_history.append(cmd_str)
+                    try:
+                        os.makedirs(os.path.dirname(self.history_file), exist_ok=True)
+                        with open(self.history_file, "a", encoding="utf-8") as f:
+                            f.write(cmd_str + "\n")
 
-                    # Truncate if file exceeds 1 MB (1,048,576 bytes)
-                    if os.path.getsize(self.history_file) > 1048576:
-                        # Keep latest ~2000 lines (safely under 1MB limit for string paths)
-                        self.command_history = self.command_history[-2000:]
-                        with open(self.history_file, "w", encoding="utf-8") as f:
-                            for line in self.command_history:
-                                f.write(line + "\n")
-                except Exception as e:
-                    print(f"Warning: Failed to save history to {self.history_file} ({e})")
+                        # Truncate if file exceeds 1 MB (1,048,576 bytes)
+                        if os.path.getsize(self.history_file) > 1048576:
+                            # Keep latest ~2000 lines (safely under 1MB limit for string paths)
+                            self.command_history = self.command_history[-2000:]
+                            with open(self.history_file, "w", encoding="utf-8") as f:
+                                for line in self.command_history:
+                                    f.write(line + "\n")
+                    except Exception as e:
+                        print(f"Warning: Failed to save history to {self.history_file} ({e})")
 
-        self.history_index = len(self.command_history)
-        
-        parts = cmd_str.split()
-        command_name = parts[0].lower()
-        if command_name.startswith("vr_"):
-            command_name = command_name[3:]
-        # A command's declared aliases (ALIASES in its module) stand for it; what was typed stays in the history.
-        command_name = Command_Declarations.canonical_command(command_name)
-        args = parts[1:]
-        
-        # A command is a public module of the commands package. Anything else
-        # would import something that is not one (`a.b`, `..`, `__init__`)
-        # and fail with a misleading error instead.
-        if not command_name.isidentifier() or command_name.startswith("_"):
-            print(f"Unknown command: {command_name}")
-            return False
-
-        module_name = f"commands.{command_name}"
-        try:
-            module = None
-            if not Command_Declarations._has_override_module(command_name):
-                import Core_Commands
-                module = Core_Commands.get_command(command_name)
-            if module is None:
-                module = importlib.import_module(module_name)
-                importlib.reload(module)
-        except ModuleNotFoundError as error:
-            # Discriminate "no such command" from "this command's dependency is
-            # missing"; the old handler reported both as "Unknown command",
-            # which hid real import failures.
-            if error.name in (module_name, command_name):
+            self.history_index = len(self.command_history)
+            
+            parts = cmd_str.split()
+            command_name = parts[0].lower()
+            if command_name.startswith("vr_"):
+                command_name = command_name[3:]
+            # A command's declared aliases (ALIASES in its module) stand for it; what was typed stays in the history.
+            command_name = Command_Declarations.canonical_command(command_name)
+            args = parts[1:]
+            
+            # A command is a public module of the commands package. Anything else
+            # would import something that is not one (`a.b`, `..`, `__init__`)
+            # and fail with a misleading error instead.
+            if not command_name.isidentifier() or command_name.startswith("_"):
                 print(f"Unknown command: {command_name}")
-            else:
-                print(
-                    f"Command '{command_name}' is unavailable: "
-                    f"missing dependency {error.name!r}."
-                )
-            return False
-        except Exception as error:
-            print(f"Error loading command '{command_name}': {error}")
-            traceback.print_exc()
-            return False
+                return False
 
-        if not hasattr(module, "run"):
-            print(f"Error: no run() entry point in commands/{command_name}.py")
-            return False
+            if self.live_sim is not None:
+                self.live_sim.before_viewer_command(command_name, args)
 
-        try:
-            with Command_Engine.headset_notes(self):
-                module.run(self, args)
-        except Exception as error:
-            print(f"Command Error: {error}")
-            traceback.print_exc()
-            return False
+            module_name = f"commands.{command_name}"
+            try:
+                module = None
+                if not Command_Declarations._has_override_module(command_name):
+                    import Core_Commands
+                    module = Core_Commands.get_command(command_name)
+                if module is None:
+                    module = importlib.import_module(module_name)
+                    importlib.reload(module)
+            except ModuleNotFoundError as error:
+                # Discriminate "no such command" from "this command's dependency is
+                # missing"; the old handler reported both as "Unknown command",
+                # which hid real import failures.
+                if error.name in (module_name, command_name):
+                    print(f"Unknown command: {command_name}")
+                else:
+                    print(
+                        f"Command '{command_name}' is unavailable: "
+                        f"missing dependency {error.name!r}."
+                    )
+                return False
+            except Exception as error:
+                print(f"Error loading command '{command_name}': {error}")
+                traceback.print_exc()
+                return False
+
+            if not hasattr(module, "run"):
+                print(f"Error: no run() entry point in commands/{command_name}.py")
+                return False
+
+            try:
+                with Command_Engine.headset_notes(self):
+                    module.run(self, args)
+            except Exception as error:
+                print(f"Command Error: {error}")
+                traceback.print_exc()
+                return False
 
 def _as_three_dimensional(positions):
     """The VR client expects three floats per node; lift a 2D cache onto z = 0."""
@@ -1459,27 +1921,72 @@ def terminal_loop(viewer):
             print(f"Terminal error: {e}")
             break
 
-def client_reader_loop(client, viewer):
+def handle_client_message(viewer, data):
+    """Process one decoded JSON object sent by the VR client (v1 or v2)."""
+    if not isinstance(data, dict):
+        return
+    msg_type = data.get("type")
+    if msg_type == "transform":
+        viewer.transform_position = data.get("position", viewer.transform_position)
+        viewer.transform_rotation = data.get("rotation", viewer.transform_rotation)
+        viewer.transform_scale = data.get("scale", viewer.transform_scale)
+        viewer.distance_scale = data.get("distanceScale", viewer.distance_scale)
+    elif msg_type == "selection":
+        viewer.handle_client_selection(data.get("indices", []))
+    elif msg_type == "command":
+        viewer._enqueue_panel_command(data.get("cmd", ""))
+    elif msg_type == "node_drag_start":
+        viewer.handle_node_drag_start(data)
+    elif msg_type == "node_drag_move":
+        viewer.handle_node_drag_move(data)
+    elif msg_type == "node_drag_rigid":
+        viewer.handle_node_drag_rigid(data)
+    elif msg_type == "node_drag_end":
+        viewer.handle_node_drag_end(data)
+
+
+def _iter_socket_lines(client, initial_buffer=b""):
+    """Yield newline-delimited byte lines from ``client``, preserving ``initial_buffer``."""
+    buf = bytearray(initial_buffer or b"")
+    scanned = 0
+    while True:
+        nl_idx = buf.find(b"\n", scanned)
+        if nl_idx >= 0:
+            line = bytes(buf[:nl_idx])
+            del buf[: nl_idx + 1]
+            scanned = 0
+            yield line
+            continue
+        scanned = len(buf)
+        chunk = client.recv(65536)
+        if not chunk:
+            if buf:
+                yield bytes(buf)
+            return
+        buf += chunk
+
+
+def client_reader_loop(client, viewer, initial_buffer=b"", outbound=None):
     try:
-        rfile = client.makefile('r', encoding='utf-8')
-        for line in rfile:
-            line = line.strip()
+        for raw_line in _iter_socket_lines(client, initial_buffer=initial_buffer):
+            line = raw_line.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
             try:
                 data = json.loads(line)
-                if data.get("type") == "transform":
-                    viewer.transform_position = data.get("position", viewer.transform_position)
-                    viewer.transform_rotation = data.get("rotation", viewer.transform_rotation)
-                    viewer.transform_scale = data.get("scale", viewer.transform_scale)
-                    viewer.distance_scale = data.get("distanceScale", viewer.distance_scale)
+                handle_client_message(viewer, data)
             except Exception as ex:
                 CONSOLE.message(f"[Warning] Failed to parse VR client JSON: {ex}")
                 CONSOLE.message(f"Raw line: {repr(line)}")
+    except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, OSError):
+        pass
     except Exception as e:
         CONSOLE.message(f"[Warning] Client reader loop encountered exception: {e}")
     finally:
         viewer.is_connected = False
+        target_outbound = outbound if outbound is not None else getattr(viewer, "v2_outbound", None)
+        if target_outbound is not None:
+            target_outbound.close()
 
 class PromptConsole:
     """Serialise terminal output so a message never lands on the prompt.
@@ -1588,8 +2095,60 @@ def should_exit_with_unity():
     return bool(getattr(cfg, "EXIT_WITH_UNITY", True))
 
 
+def _resolve_v2_edge_scores(viewer, edges_to_send, unfiltered_edges):
+    """Resolve optional ``(render_scores, full_scores)`` aligned with the sent edge arrays."""
+    full_scores = getattr(viewer, "edge_scores", None)
+    if full_scores is not None:
+        full_scores = np.asarray(full_scores, dtype="<f4").reshape(-1)
+        if len(full_scores) != len(unfiltered_edges) or len(unfiltered_edges) == 0:
+            full_scores = None
+
+    render_scores = getattr(viewer, "render_edge_scores", None)
+    if render_scores is not None:
+        render_scores = np.asarray(render_scores, dtype="<f4").reshape(-1)
+        if len(render_scores) != len(edges_to_send) or len(edges_to_send) == 0:
+            render_scores = None
+
+    if render_scores is None and full_scores is not None and len(edges_to_send) > 0:
+        if len(edges_to_send) == len(unfiltered_edges) and np.array_equal(edges_to_send, unfiltered_edges):
+            render_scores = full_scores
+        elif len(edges_to_send) < len(unfiltered_edges) and np.array_equal(
+            edges_to_send, unfiltered_edges[: len(edges_to_send)]
+        ):
+            render_scores = full_scores[: len(edges_to_send)]
+
+    return render_scores, full_scores
+
+
+def _viewer_state_packet(viewer, *, include_selection=False):
+    builder = getattr(viewer, "_build_state_packet", None)
+    if callable(builder):
+        return builder(include_selection=include_selection)
+    packet = {
+        "colors": viewer.current_colors.flatten().tolist(),
+        "sizes": viewer.current_sizes.tolist(),
+        "visible": viewer.visible_mask.tolist(),
+        "globalSettings": viewer.get_global_settings(),
+        "transformState": viewer.get_transform_state(),
+    }
+    if include_selection:
+        packet["selectedIndices"] = [int(i) for i in getattr(viewer, "selected_indices", ())]
+    return packet
+
+
+def _viewer_status_payload(viewer):
+    builder = getattr(viewer, "build_status_payload", None)
+    if callable(builder):
+        return builder()
+    return Protocol_V2_VR.build_status_payload()
+
+
 def unity_server_loop(server_socket, viewer, pos, edges_to_send, n_nodes, n_edges_to_send, unfiltered_edges):
     """Serve VR clients one at a time; docs/PROTOCOL.md is the contract.
+
+    Supports negotiated Protocol v2 (binary framing, live 3D positions, edge
+    scores, HUD telemetry, commands, selection sync, and 3D node grabbing) with
+    byte-for-byte fallback to Protocol v1 for legacy clients.
 
     Named for the Unity client it first served. The tests and tools/ drive
     this loop by name, so it keeps it.
@@ -1598,64 +2157,140 @@ def unity_server_loop(server_socket, viewer, pos, edges_to_send, n_nodes, n_edge
         while True:
             client, addr = server_socket.accept()
             CONSOLE.message(f"VR client connected from {addr}")
-            
-            try:
-                # 1. Send Node Count
-                client.sendall(struct.pack('<I', n_nodes))
-                # 2. Send Node Positions (now 3D)
-                pos_bytes = pos.astype('<f4').tobytes()
-                client.sendall(pos_bytes)
-                
-                # 3. Send Edge Count (Rendered edges)
-                client.sendall(struct.pack('<I', n_edges_to_send))
-                # 4. Send Edges (Rendered edges, pairs of int32)
-                edge_bytes = edges_to_send.astype('<i4').tobytes()
-                client.sendall(edge_bytes)
+            outbound = getattr(viewer, "v2_outbound", None)
+            if outbound is None:
+                outbound = Protocol_V2_VR.OutboundFrameQueue()
 
-                # 5. Send Unfiltered Edge Count
-                n_unfiltered = len(unfiltered_edges)
-                client.sendall(struct.pack('<I', n_unfiltered))
-                # 6. Send Unfiltered Edges (pairs of int32)
-                unfiltered_bytes = unfiltered_edges.astype('<i4').tobytes()
-                client.sendall(unfiltered_bytes)
-                
-                CONSOLE.message(
-                    "Successfully sent initial binary layout. "
-                    "Establishing persistent JSON connection..."
-                )
-                
-                # Send initial state (colors, sizes, visible, settings, transform).
-                # It is the current state, so a packet queued before it is
-                # older and, sent after it, would undo part of it.
+            try:
+                try:
+                    client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+
+                # Wait briefly for a Protocol v2 client hello; fall back seamlessly to v1.
+                negotiation = Protocol_V2_VR.negotiate_protocol(client, timeout=NEGOTIATION_TIMEOUT)
+
+                # Serve the viewer's latest coordinates (supports reconnect after play/repack/drag).
+                current_pos = getattr(viewer, "pos", None)
+                if current_pos is None or len(current_pos) != n_nodes:
+                    current_pos = pos
+                current_pos = np.ascontiguousarray(current_pos, dtype="<f4").reshape(n_nodes, 3)
+
+                outbound.clear()
+                outbound.reopen()
                 _discard_queued_packets(viewer.update_queue)
-                initial_packet = {
-                    "colors": viewer.current_colors.flatten().tolist(),
-                    "sizes": viewer.current_sizes.tolist(),
-                    "visible": viewer.visible_mask.tolist(),
-                    "globalSettings": viewer.get_global_settings(),
-                    "transformState": viewer.get_transform_state()
-                }
-                client.sendall((json.dumps(initial_packet) + "\n").encode('utf-8'))
-                
-                # Mark as connected
-                viewer.is_connected = True
-                
-                # Start reader thread for this client
-                reader_thread = threading.Thread(target=client_reader_loop, args=(client, viewer), daemon=True)
-                reader_thread.start()
-                
-                # Enter persistent update loop
-                while viewer.is_connected:
-                    if not viewer.update_queue.empty():
-                        packet = viewer.update_queue.get()
+
+                if negotiation.protocol >= 2:
+                    viewer.client_protocol_version = 2
+                    hello = negotiation.hello or {}
+                    viewer.client_capabilities = tuple(hello.get("capabilities") or ())
+
+                    render_scores, full_scores = _resolve_v2_edge_scores(
+                        viewer, edges_to_send, unfiltered_edges
+                    )
+                    client.sendall(Protocol_V2_VR.V2_MAGIC)
+                    client.sendall(
+                        Protocol_V2_VR.encode_layout_full(
+                            current_pos,
+                            edges_to_send,
+                            unfiltered_edges,
+                            render_scores=render_scores,
+                            full_scores=full_scores,
+                        )
+                    )
+                    viewer._last_sent_pos = current_pos.copy()
+
+                    initial_v2 = _viewer_state_packet(viewer, include_selection=True)
+                    viewer._packet_visible = viewer.visible_mask.copy()
+                    viewer._packet_selected = list(initial_v2["selectedIndices"])
+                    client.sendall(Protocol_V2_VR.encode_state_json(initial_v2))
+                    client.sendall(
+                        Protocol_V2_VR.encode_status_json(_viewer_status_payload(viewer))
+                    )
+
+                    CONSOLE.message(
+                        "Negotiated Protocol v2. Sent initial framed layout, state, and telemetry."
+                    )
+
+                    viewer.is_connected = True
+                    reader_thread = threading.Thread(
+                        target=client_reader_loop,
+                        args=(client, viewer, negotiation.buffered, outbound),
+                        daemon=True,
+                    )
+                    reader_thread.start()
+
+                    # Event-driven latest-wins outbound v2 sender (zero polling sleep).
+                    while viewer.is_connected:
+                        frames = outbound.pop_encoded_frames(timeout=0.1)
+                        for frame in frames:
+                            client.sendall(frame)
+                else:
+                    viewer.client_protocol_version = 1
+                    viewer.client_capabilities = ()
+
+                    # 1. Send Node Count
+                    client.sendall(struct.pack('<I', n_nodes))
+                    # 2. Send Node Positions (now 3D)
+                    pos_bytes = current_pos.astype('<f4').tobytes()
+                    client.sendall(pos_bytes)
+                    
+                    # 3. Send Edge Count (Rendered edges)
+                    client.sendall(struct.pack('<I', n_edges_to_send))
+                    # 4. Send Edges (Rendered edges, pairs of int32)
+                    edge_bytes = edges_to_send.astype('<i4').tobytes()
+                    client.sendall(edge_bytes)
+
+                    # 5. Send Unfiltered Edge Count
+                    n_unfiltered = len(unfiltered_edges)
+                    client.sendall(struct.pack('<I', n_unfiltered))
+                    # 6. Send Unfiltered Edges (pairs of int32)
+                    unfiltered_bytes = unfiltered_edges.astype('<i4').tobytes()
+                    client.sendall(unfiltered_bytes)
+                    
+                    CONSOLE.message(
+                        "Successfully sent initial binary layout. "
+                        "Establishing persistent JSON connection..."
+                    )
+                    
+                    # Send initial state (colors, sizes, visible, settings, transform).
+                    initial_packet = _viewer_state_packet(viewer, include_selection=False)
+                    viewer._packet_visible = viewer.visible_mask.copy()
+                    client.sendall((json.dumps(initial_packet) + "\n").encode('utf-8'))
+                    
+                    # Mark as connected
+                    viewer.is_connected = True
+                    
+                    # Start reader thread for this client (preserving any buffered bytes)
+                    reader_thread = threading.Thread(
+                        target=client_reader_loop,
+                        args=(client, viewer, negotiation.buffered, outbound),
+                        daemon=True,
+                    )
+                    reader_thread.start()
+                    
+                    # Event-driven persistent update loop for v1 clients
+                    while viewer.is_connected:
+                        try:
+                            packet = viewer.update_queue.get_nowait()
+                        except queue.Empty:
+                            outbound.wait_v1(
+                                lambda: (not viewer.is_connected) or (not viewer.update_queue.empty()),
+                                timeout=0.1,
+                            )
+                            continue
                         json_str = json.dumps(packet) + "\n"
                         client.sendall(json_str.encode('utf-8'))
-                    else:
-                        time.sleep(0.05)
             except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, socket.error):
                 pass
             finally:
                 viewer.is_connected = False
+                viewer.client_protocol_version = 1
+                viewer.client_capabilities = ()
+                finalize_drag = getattr(viewer, "_finalize_active_drag", None)
+                if callable(finalize_drag):
+                    finalize_drag(commit_undo=True, broadcast=False)
+                outbound.close()
                 try:
                     client.close()
                 except Exception:
@@ -2006,11 +2641,19 @@ def start_server(host=None, port=None):
         
         sampled_indices = np.random.choice(len(edges), size=MAX_RENDER_EDGES, replace=False, p=weights)
         edges_to_send = edges[sampled_indices]
+        render_scores_to_send = (
+            edge_scores[sampled_indices]
+            if edge_scores is not None and len(edge_scores) == len(edges)
+            else None
+        )
     else:
         if not enable_filtering:
             print(f"Edge downsampling is disabled. Passing all {len(edges)} edges to the VR client.")
         edges_to_send = edges
+        render_scores_to_send = edge_scores
 
+    viewer.render_edges = edges_to_send
+    viewer.render_edge_scores = render_scores_to_send
     n_edges_to_send = len(edges_to_send)
     
     server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -2056,6 +2699,8 @@ def start_server(host=None, port=None):
     except KeyboardInterrupt:
         print("Server shutting down.")
     finally:
+        # Stop any active live 3D simulation cleanly before shutting down.
+        viewer.shutdown_live_sim()
         # Queued label/logo/identity jobs are dropped and a running one is stopped, with the
         # file it had begun deleted, as the desktop does at exit (a moment's wait).
         viewer.background_job_scheduler.shutdown()

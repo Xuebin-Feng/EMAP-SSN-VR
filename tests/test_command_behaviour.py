@@ -321,14 +321,35 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(viewer.selected_indices, [])
         self.assertEqual(viewer.undo_stack, [])
 
-    def test_reset_cutoff_and_zoom_refuse_atomically_in_vr(self):
-        for target in ("cutoff", "threshold", "zoom", "view"):
+    def test_reset_zoom_refuses_atomically_and_reset_cutoff_works_in_ssn(self):
+        for target in ("zoom", "view"):
             with self.subTest(target=target):
                 viewer = build_viewer()
                 viewer.current_colors[:] = [0.9, 0.1, 0.2, 1.0]
                 before = viewer.current_colors.copy()
                 output = run_command(viewer, f"reset colors {target}")
                 self.assertIn("not available", output)
+                np.testing.assert_array_equal(viewer.current_colors, before)
+                self.assertEqual(viewer.undo_stack, [])
+
+        for target in ("cutoff", "threshold"):
+            with self.subTest(target=target, mode="ssn"):
+                patch_settings(self, UMAP_MODE=False)
+                viewer = build_viewer()
+                viewer.current_colors[:] = [0.9, 0.1, 0.2, 1.0]
+                viewer.current_slider_threshold = 0.75
+                viewer.slider_cutoff_active = True
+                output = run_command(viewer, f"reset colors {target}")
+                self.assertIn("Reset successful: colors, cutoff.", output)
+                self.assertFalse(viewer.slider_cutoff_active)
+
+            with self.subTest(target=target, mode="umap"):
+                patch_settings(self, UMAP_MODE=True)
+                viewer = build_viewer()
+                viewer.current_colors[:] = [0.9, 0.1, 0.2, 1.0]
+                before = viewer.current_colors.copy()
+                output = run_command(viewer, f"reset colors {target}")
+                self.assertIn("SSN mode only", output)
                 np.testing.assert_array_equal(viewer.current_colors, before)
                 self.assertEqual(viewer.undo_stack, [])
 
@@ -367,7 +388,6 @@ class ResetTests(unittest.TestCase):
     def test_unsupported_command_reset_shortcuts_fail_without_changing_state(self):
         for cmd, expected in (
             ("label reset", "reset cluster"),
-            ("cutoff reset", "not available in the VR viewer"),
             ("zoom reset", "not available in the VR viewer"),
         ):
             with self.subTest(cmd=cmd):
@@ -386,6 +406,16 @@ class ResetTests(unittest.TestCase):
                 self.assertIn("kinases", viewer.group_labels[0])
                 np.testing.assert_array_equal(viewer.cluster_labels, before_clusters)
                 self.assertEqual(viewer.undo_stack, [])
+
+        # `cutoff reset` is supported in SSN mode and restores baseline without touching other state.
+        viewer = build_viewer()
+        viewer.current_colors[:] = [0.9, 0.1, 0.2, 1.0]
+        viewer.slider_cutoff_active = True
+        before_colors = viewer.current_colors.copy()
+        output = run_command(viewer, "cutoff reset")
+        self.assertIn("Reset successful: cutoff.", output)
+        self.assertFalse(viewer.slider_cutoff_active)
+        np.testing.assert_array_equal(viewer.current_colors, before_colors)
 
 
 class UndoTests(unittest.TestCase):

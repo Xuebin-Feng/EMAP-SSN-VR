@@ -13,42 +13,111 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Not available in the VR viewer: 2D component repacking needs the desktop viewer.
+"""Repack 3D connected SSN components into a compact voxel volume in the VR viewer.
 
-Running it explains why and what to use instead, rather than crashing.
-
-The main program's built-in ``repack`` command packs connected SSN components
-onto a 2D boolean grid through ``desktop.Viewer_Repack`` (which reaches
-PySide6). That leaves 3D coordinates inconsistent, and the VR protocol sends
-node positions once during the initial binary handshake rather than streaming
-updated layouts to the headset.
+Stops any active live 3D simulation first, packs active connected components
+(respecting Effective Cutoff) using ``Layout_Engine_SSN.pack_components_to_voxels``,
+streams updated 3D positions to Protocol v2 clients, and records 1 undo step.
 """
 
 import Command_Engine
+import Live_Sim_3D_VR
+import Settings_VR as cfg
+from desktop.Command_Metadata import entry
+from desktop.Viewer_State import format_cutoff_summary, knn_topology_layout
 
-OVERRIDE_REASON = (
-    "2D boolean-grid component repacking does not exist in the 3D headless VR viewer"
+CATALOG_ENTRY = entry(
+    "Repack 3D connected SSN components into a compact voxel volume (repack [square|circle])."
 )
 
-MESSAGE = """repack is not available in the VR viewer.
+OVERRIDE_REASON = (
+    "packs 3D SSN components into a voxel grid via Qt-free Live_Sim_3D_VR and streams Protocol v2 updates"
+)
 
-Why:
-  Upstream's 'repack' packs connected SSN components onto a 2D boolean grid
-  ('repack [square|circle]'). The VR viewer is headless and three-dimensional:
-  node positions are sent to the headset once during the initial binary
-  handshake, and 2D grid repacking cannot repack a 3D layout.
+_HELP_WORDS = frozenset({"help", "-h", "--help", "-?"})
+_GEOMETRIES = {
+    "square": "Square",
+    "cube": "Square",
+    "circle": "Circle",
+    "sphere": "Circle",
+    "ball": "Circle",
+}
 
-What to use instead:
-  - Open the network in the desktop EMAP-SSN viewer to repack 2D components.
-  - Adjust Packing Geometry and Simulation & Physics parameters in EMAP-SSN VR
-    Configuration before generating a 3D layout cache.
+USAGE = """Repack (3D Voxel Component Packing)
+===================================
+Usage:
+  repack
+  repack [square|circle]
+  repack help
+
+Description:
+  Stops any running live 3D SSN simulation and packs connected components into
+  a compact 3D voxel grid (SSN mode only; UMAP/PaCMAP layouts are refused).
+  Omit the geometry to use the cache's saved PACKING_GEOMETRY, or pass 'square'
+  (cube envelope) or 'circle' (spherical envelope) explicitly. Respects
+  Effective Cutoff and records 1 undo step when coordinates change.
+
+Examples:
+  repack
+  repack square
+  repack circle
 """
 
 
+def _fail(viewer, message, *, usage=None):
+    full = f"{message}\nUsage: {usage}" if usage else message
+    Command_Engine.command_failed(viewer, message)
+    Command_Engine.print_help(viewer, full, report_message=False)
+
+
+def _succeed(viewer, message):
+    Command_Engine.print_help(viewer, message, report_message=False)
+    Command_Engine.command_succeeded(viewer, message)
+
+
 def run(viewer, args):
-    if args and args[0].lower() in ("help", "-h", "--help"):
-        Command_Engine.print_help(viewer, MESSAGE, report_message=False)
-        Command_Engine.command_succeeded(viewer, "Help information printed to the terminal.")
+    args = list(args or ())
+    geometry = None
+
+    if args:
+        head = str(args[0]).lower()
+        if head in _HELP_WORDS:
+            Command_Engine.print_help(viewer, USAGE, report_message=False)
+            Command_Engine.command_succeeded(viewer, "Help information printed to the terminal.")
+            return
+        if len(args) > 1:
+            _fail(
+                viewer,
+                f"Error: Unexpected argument '{args[1]}' for 'repack'.",
+                usage="repack [square|circle]",
+            )
+            return
+        geometry = _GEOMETRIES.get(head)
+        if geometry is None:
+            _fail(
+                viewer,
+                f"Error: Unknown packing geometry '{args[0]}'. Supported geometries: square, circle.",
+                usage="repack [square|circle]",
+            )
+            return
+
+    if knn_topology_layout(cfg):
+        viewer.push_status(status_text="Repack: SSN mode only")
+        _fail(viewer, "Error: Repack layout is available in SSN mode only (not UMAP/PaCMAP layouts).")
         return
-    Command_Engine.print_help(viewer, MESSAGE)
-    Command_Engine.command_failed(viewer, "repack is not available in the VR viewer.")
+
+    result = Live_Sim_3D_VR.repack_3d(viewer, geometry=geometry)
+    if result.error:
+        viewer.push_status(status_text=f"Error: {result.error[:90]}")
+        _fail(viewer, f"Error: {result.error}")
+        return
+
+    if not result.changed:
+        _succeed(viewer, f"Layout is already packed ({result.geometry}).")
+        return
+
+    if result.cutoff_metadata is not None:
+        summary = format_cutoff_summary(result.cutoff_metadata)
+        _succeed(viewer, f"Repacked 3D layout ({result.geometry}; {summary}).")
+    else:
+        _succeed(viewer, f"Repacked 3D layout ({result.geometry}).")

@@ -128,6 +128,8 @@ opt_vr/
     ├── _bootstrap_vr.py                 # sys.path and the Windows-only guard
     ├── EMAPSSN_Config_VR.py             # VR Configuration GUI
     ├── EMAPSSN_Viewer_VR.py             # VR viewer and VR client bridge
+    ├── Protocol_V2_VR.py                # Protocol v2 binary framing, negotiation & coalescer
+    ├── Live_Sim_3D_VR.py                # Qt-free 3D live SSN simulation & voxel repacking
     ├── Layout_Launcher_VR.py            # generates a new 3D cache, then opens the VR viewer
     ├── Settings_VR.py                   # Qt-free settings layer
     ├── Viewer_Utils_VR.py               # sequence and colour helpers
@@ -390,7 +392,7 @@ override needs a reason that survives being said out loud:
 | --- | --- |
 | `agent`, `esmfold`, `tree` | Driven end-to-end through the Viewer web server, which is out of scope for this port (`tree` opens a browser page, and upstream's module cannot even be loaded without PySide6). Stubs that explain, instead of an AttributeError inside a web backend. |
 | `zoom` | Drives a VisPy camera on a canvas this process has no equivalent of; the headset owns the viewpoint. |
-| `play`, `repack`, `cutoff` (`threshold`) | Drive the desktop 2D viewer's live SSN physics simulation, 2D boolean-grid component repacking, and interactive cutoff slider. The VR viewer is headless and 3D: positions and edges are sent once during the initial binary handshake. Stubs explain why and point to VR Configuration. |
+| `play`, `repack`, `cutoff` (`threshold`) | Qt-free 3D VR implementations (`src/Live_Sim_3D_VR.py`, `src/Protocol_V2_VR.py`): `play` runs live 3D SSN physics and streams `POSITIONS_F32` + `STATUS_JSON` to Protocol v2 clients (supporting `play`, `play stop`, `play until <rmsd>`, `play <steps>`, `play status`, and live pinned-node dragging); `repack` packs active 3D components into compact voxel geometry; `cutoff` (`threshold`) adjusts the interactive edge cutoff (`cutoff <value>`, `cutoff <pct>%`, `cutoff effective on|off`, `cutoff reset`, `cutoff status`) and updates the headset's GPU edge filter in real time. Deliberate (`OVERRIDE_REASON`). |
 | `print` | Upstream screen-grabs the canvas. A VR figure has to be rebuilt from the state arrays and projected onto a chosen plane, which is a different command. Disabled until that is designed. |
 | `alignment`, `embedding`, `run` | Upstream opens a Qt file dialog. Identical once the file is chosen, except that a Python script `run` names runs in the foreground here, where the desktop viewer runs it in the background to keep its window responsive; the path is an argument here. |
 | `export` | Upstream pops the system file manager through `desktop.Desktop_App`, which reaches PySide6. Otherwise a verbatim copy — keep it diffable. |
@@ -398,7 +400,7 @@ override needs a reason that survives being said out loud:
 | `help` | Upstream lists the desktop Viewer's commands and shows one by running that command's own `help`. This viewer's `help` describes its own commands (saying which ones VR replaces) and the terminal's `exit` and `quit`, without running any command. Deliberate (`OVERRIDE_REASON`). |
 | `meta` | The web spreadsheet UI. Upload, download and column deletion are the main program's `Metadata_Core` functions, called directly; desktop's `meta fetch` database-enrichment subcommand is absent in VR's `src/commands/meta.py`. One addition: `meta download <file> <expression>` takes a trailing selection expression, which `Metadata_Core.download_metadata` has always accepted and the desktop command does not expose. The expression runs to the end of the line, so it may contain spaces (`meta download long.csv {Length > 500} & #cluster_1#`). |
 
-Anything not on that list is served from `src/Core_Commands.py` (`undo`, `redo`, `reset`, `save`) or `src/commands/`, so it cannot drift. In particular, shared `reset` supports `reset alpha` (`opacities`) and `reset selection` in VR (printing headset notes for transparency and selection), fails atomically on desktop-only `reset cutoff` (`threshold`) and `reset zoom` (`view`), and removes the legacy `<command> reset` shortcuts.
+Anything not on that list is served from `src/Core_Commands.py` (`undo`, `redo`, `reset`, `save`) or `src/commands/`, so it cannot drift. In particular, shared `reset` supports `reset alpha` (`opacities`), `reset selection`, and `reset cutoff` (`threshold`, in SSN mode) in VR, fails atomically on desktop-only `reset zoom` (`view`), and removes the legacy `<command> reset` shortcuts for unsupported commands (`label reset`, `zoom reset`).
 
 Where a command is overridden only because upstream's module reaches a toolkit,
 the fix is to move the toolkit-free part somewhere both front ends can import
@@ -485,29 +487,26 @@ player\EMAP-SSN-VR.exe -- --host 127.0.0.1 --port 5005 --restartable
 so the two always agree, and any free port works. `--restartable` lets the
 client ask to be started once more, which it does when SteamVR bound the
 controllers before it knew them (see [docs/PROTOCOL.md](docs/PROTOCOL.md)). Once the client connects,
-Python sends a binary handshake - the node count, positions (`float32` x, y,
-z) and the rendered and full edge lists - and then both sides exchange
-newline-delimited JSON: colour, size and visibility updates one way, the
-network's transform the other. [docs/PROTOCOL.md](docs/PROTOCOL.md) is the
+the server negotiates **Protocol v2** when the client sends a v2 `hello` line
+(falling back byte for byte to **Protocol v1** for older clients). Over Protocol
+v2 (`EMV2` + `<BBHI` binary framing), Python sends the initial 3D layout with
+per-edge scores, streams live 3D node positions (`POSITIONS_F32`) during
+`play`, `repack`, `undo`/`redo`, and `reset network`, syncs selection and
+live cutoff telemetry (`STATUS_JSON`), and handles in-VR panel commands and
+interactive 3D node grabbing directly from the headset. [docs/PROTOCOL.md](docs/PROTOCOL.md) is the
 full contract.
 
-That contract carries nothing else, so a command whose change is not a colour,
-size, visibility or transform still succeeds but never reaches the headset:
-node shapes (`color` with a shape, `reset shapes`), node positions after the
-headset connects (`reset network`, undoing a layout change) and the selection
-(`select`, `reset selection`). The client also draws every node opaque, so a
-change of a colour's alpha (`color` with `50%`, `cluster`'s translucent noise,
-`reset alpha`) is not shown either.
-The terminal says so after such a command succeeds, for example
-`(Not shown in the headset: the selection.)` or
-`(Not shown in the headset: transparency.)`.
-The note follows any command that changes something the headset cannot show,
-not only the commands named here: the viewer's `process_command` watches the
-node shapes, the positions, the selection and the alpha of the colours around
-every command (the `HEADSET_LIMITS` table in `src/Command_Engine.py`, which
-lists viewer attributes and names no command), so no upstream command carries
-VR-specific code for it, and a command that changes one as a side effect, such
-as `hide` dropping nodes from the selection, is noted too.
+Over Protocol v2, node positions and selection sync live in both directions
+(older v1 clients still cannot show position updates after the handshake or
+selection). Node shapes (`color` with a shape, `reset shapes`) are still not
+carried on the wire, and the reference client still draws every node opaque so
+alpha changes (`color` with `50%`, `cluster`'s translucent noise, `reset alpha`)
+are not shown visually.
+The terminal notes any unshown change after a command succeeds, for example
+`(Not shown in the headset: node shapes.)` or
+`(Not shown in the headset: transparency.)` (plus positions/selection when a v1
+client or no v2 client is connected), via `HEADSET_LIMITS` in
+`src/Command_Engine.py`.
 
 The client also records a default endpoint in `player/vr_client.json`, used
 only when it is started by hand. The Config GUI shows it in the tooltip of

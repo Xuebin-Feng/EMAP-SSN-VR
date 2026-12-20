@@ -288,6 +288,10 @@ HEADSET_LIMITS = (
     ("current_colors", "transparency", _alpha_channel),
 )
 
+#: Viewer attributes that Protocol v2 syncs live to the headset (so v2 sessions
+#: do not print "Not shown in the headset" notes for them).
+_V2_SHOWN_ATTRS = frozenset({"pos", "selected_indices"})
+
 HEADSET_NOTE = "(Not shown in the headset: {what}.)"
 
 # The outcome the command being dispatched has reported: the latest status,
@@ -327,6 +331,8 @@ def headset_notes(viewer):
     does one whose change the headset does show.
     """
     watched = HEADSET_LIMITS
+    if getattr(viewer, "client_protocol_version", 1) >= 2:
+        watched = tuple(row for row in watched if row[0] not in _V2_SHOWN_ATTRS)
     before = [_watched_part(viewer, row) for row in watched]
     record = {"status": None}
     token = _DISPATCH.set(record)
