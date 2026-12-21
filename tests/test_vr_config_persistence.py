@@ -1023,5 +1023,148 @@ class EdgeFilterPersistenceTests(unittest.TestCase):
                 app.processEvents()
 
 
+class VRConfigEmbeddedLayoutLogTests(unittest.TestCase):
+    """VR Config embeds Layout_Cache_Generator output in its bottom Tip Panel and launches VR Viewer on exit 0."""
+
+    def test_vr_save_and_run_streams_embedded_log_blocks_duplicates_and_hands_off_to_vr_viewer(self):
+        with vr_config_session() as session:
+            from PySide6.QtCore import QEvent, QPoint
+            from PySide6.QtGui import QCloseEvent, QHelpEvent
+            from PySide6.QtWidgets import QMessageBox, QToolTip
+            from desktop import Studio_Theme
+
+            window = session.window
+            app = session.app
+            window.resize(1120, 720)
+            window.show()
+            app.processEvents()
+
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+                root = Path(td)
+                saved_dir = root / "Saved_Layouts"
+                cache_folder = saved_dir / "vr_ws"
+                inputs_dir = root / "Inputs"
+                cache_folder.mkdir(parents=True)
+                inputs_dir.mkdir(parents=True)
+                (inputs_dir / "set.fasta").write_text(">a\nAAAA\n>b\nAAAT\n", encoding="utf-8")
+                (inputs_dir / "net.h5").write_bytes(b"stub")
+
+                window.inputs["SAVED_LAYOUT_DIR"].setText(str(saved_dir))
+                window.inputs["FASTA_DIR"].setText(str(inputs_dir))
+                window.inputs["HDF5_DIR"].setText(str(inputs_dir))
+                window.cb_fasta.blockSignals(True)
+                window.cb_fasta.clear()
+                window.cb_fasta.addItem("set.fasta")
+                window.cb_fasta.blockSignals(False)
+                window.cb_hdf5.blockSignals(True)
+                window.cb_hdf5.clear()
+                window.cb_hdf5.addItem("net.h5")
+                window.cb_hdf5.blockSignals(False)
+                window.cb_layout_method.setCurrentIndex(window.cb_layout_method.findData("umap"))
+                window.current_cache_folder = str(cache_folder)
+                window._cache_launch_allowed = True
+                window.cb_cache_file.blockSignals(True)
+                window.cb_cache_file.clear()
+                window.cb_cache_file.addItem("New Layout", None)
+                window.cb_cache_file.setCurrentIndex(0)
+                window.cb_cache_file.blockSignals(False)
+                window.line_new_cache.setText("vr_embed")
+
+                published = cache_folder / "vr_embed.h5"
+                stub = (
+                    "import pathlib, sys, time\n"
+                    "print('Running UMAP global layout on 2 nodes...', flush=True)\n"
+                    "time.sleep(0.35)\n"
+                    "print(f'Layout saved to: {sys.argv[1]}', flush=True)\n"
+                )
+                real_start = window._layout_runner.start
+
+                def fake_start(project_root, layout_settings_path, env, **kwargs):
+                    return real_start(
+                        project_root,
+                        layout_settings_path,
+                        env,
+                        command=[sys.executable, "-u", "-c", stub, str(published)],
+                        **kwargs,
+                    )
+
+                viewer_calls = []
+                method_globals = window.save_and_run.__globals__
+                with mock.patch.object(window, "save_settings", return_value=True), mock.patch.object(
+                    window._layout_runner, "start", side_effect=fake_start
+                ), mock.patch.dict(
+                    method_globals,
+                    {
+                        "launch_in_terminal": mock.Mock(side_effect=AssertionError("generator terminal must not open")),
+                        "_handoff_to_viewer": lambda cwd, env, **kw: viewer_calls.append((cwd, dict(env), dict(kw))),
+                    },
+                ), mock.patch.object(QMessageBox, "critical") as critical:
+                    window.save_and_run()
+                    self.assertFalse(critical.called, critical.call_args)
+                    self.assertTrue(window.bottom_info_stack.showing_log())
+                    self.assertTrue(window._layout_runner.is_running())
+
+                    # Hover protection
+                    lbl = window.labels["ALIGNMENT_REFERENCE"]
+                    app.sendEvent(
+                        lbl,
+                        QHelpEvent(QEvent.Type.ToolTip, QPoint(2, 2), lbl.mapToGlobal(QPoint(2, 2))),
+                    )
+                    self.assertTrue(window.bottom_info_stack.showing_log())
+                    self.assertFalse(QToolTip.isVisible())
+
+                    # Duplicate-run protection
+                    window.save_and_run()
+                    self.assertTrue(window.layout_run_panel.notice_bar.isVisible())
+                    self.assertIn("already running", window.layout_run_panel.notice_label.full_text())
+
+                    # Theme refresh while running works cleanly
+                    prev = (Studio_Theme.theme_color(), Studio_Theme.high_contrast(), Studio_Theme.is_dark())
+                    try:
+                        Studio_Theme.set_theme_color("blue", high_contrast=False, dark=True)
+                        window.refresh_theme()
+                    finally:
+                        Studio_Theme.set_theme_color(prev[0], high_contrast=prev[1], dark=prev[2])
+                        window.refresh_theme()
+
+                    # Wait for completion -> hands off to VR _handoff_to_viewer with updated flat VR snapshot
+                    deadline = time.monotonic() + 10.0
+                    while not viewer_calls and time.monotonic() < deadline:
+                        app.processEvents()
+                        time.sleep(0.01)
+                    self.assertEqual(len(viewer_calls), 1)
+                    self.assertFalse(critical.called, critical.call_args)
+
+                _cwd, _env, kw = viewer_calls[0]
+                snap = Path(kw["settings_path"])
+                self.assertTrue(snap.is_file())
+                payload = json.loads(snap.read_text(encoding="utf-8"))
+                self.assertEqual(payload["TARGET_CACHE_PATH"], str(published))
+                self.assertEqual(payload["TARGET_CACHE_MODE"], "existing")
+                snap.unlink()
+
+                # Close guard when a layout is running
+                window._layout_runner.start(
+                    str(root),
+                    None,
+                    os.environ.copy(),
+                    command=[sys.executable, "-u", "-c", "import time; print('busy', flush=True); time.sleep(30)"],
+                )
+                deadline = time.monotonic() + 10.0
+                while "busy" not in window.layout_run_panel.log_view.plain_log_text() and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(0.01)
+                with mock.patch.object(window, "_confirm_close_running_layout", return_value=False):
+                    ev = QCloseEvent()
+                    window.closeEvent(ev)
+                    self.assertFalse(ev.isAccepted())
+                    self.assertTrue(window._layout_runner.is_running())
+                with mock.patch.object(window, "_confirm_close_running_layout", return_value=True):
+                    ev = QCloseEvent()
+                    window.closeEvent(ev)
+                    self.assertTrue(ev.isAccepted())
+                    self.assertFalse(window._layout_runner.is_running())
+
+
 if __name__ == "__main__":
     unittest.main()

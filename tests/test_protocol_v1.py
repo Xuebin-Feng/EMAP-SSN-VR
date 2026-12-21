@@ -55,6 +55,7 @@ with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
     import EMAPSSN_Viewer_VR as vr_viewer  # noqa: E402
 
 import Protocol_V1_VR as protocol  # noqa: E402
+import Protocol_V2_VR  # noqa: E402
 
 
 def build_viewer(n_nodes, seed=0):
@@ -83,6 +84,13 @@ class ProtocolTestCase(unittest.TestCase):
         saved = getattr(cfg, "EXIT_WITH_UNITY", True)
         cfg.EXIT_WITH_UNITY = False
         self.addCleanup(setattr, cfg, "EXIT_WITH_UNITY", saved)
+        for target, attr in (
+            (Protocol_V2_VR, "DEFAULT_NEGOTIATION_TIMEOUT"),
+            (vr_viewer, "NEGOTIATION_TIMEOUT"),
+        ):
+            patcher = mock.patch.object(target, attr, 0.015)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         console = mock.patch.object(vr_viewer.CONSOLE, "message")
         self.console = console.start()
         self.addCleanup(console.stop)
@@ -233,7 +241,7 @@ class ClientMessageTests(ProtocolTestCase):
         message = protocol.transform_message(
             (9.0, 8.0, 7.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0), 1.0)
         self.client.sendall(message[:17])
-        time.sleep(0.1)
+        time.sleep(0.03)
         self.client.sendall(message[17:])
 
         self.assertTrue(self.transform_arrived([9.0, 8.0, 7.0]))

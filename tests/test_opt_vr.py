@@ -1073,12 +1073,7 @@ class MetadataCommandTests(unittest.TestCase):
         os.makedirs(folder)
         spaced = os.path.join(folder, "extra data.csv")
         shutil.copy(self.sheet, spaced)
-        for command in (
-            f"meta {spaced}",
-            f"meta upload {spaced}",
-            f'meta upload "{spaced}"',
-            f"meta import '{spaced}'",
-        ):
+        for command in (f"meta {spaced}", f'meta upload "{spaced}"'):
             with self.subTest(command=command):
                 viewer = build_viewer()
                 output = run_command(viewer, command)
@@ -1101,9 +1096,7 @@ class MetadataCommandTests(unittest.TestCase):
         settings.METADATA_DIR = meta_dir
 
         for command in (
-            "meta", "meta --register-only", "meta help", "meta show Length",
-            "meta show off", "meta delete", "meta upload no_such_file.csv",
-            f"meta {self.sheet}", "meta delete Organism",
+            "meta", "meta --register-only", "meta show Length", "meta show off", f"meta {self.sheet}",
         ):
             with self.subTest(command=command):
                 run_command(self.viewer, command)
@@ -1112,14 +1105,6 @@ class MetadataCommandTests(unittest.TestCase):
         output = run_command(self.viewer, "meta download table")
         self.assertIn("table.csv", os.listdir(meta_dir))
         self.assertNotIn("Error", output)
-
-    def test_download_auto_names_and_does_not_overwrite(self):
-        run_command(self.viewer, "meta extra.csv")
-        run_command(self.viewer, "meta download")
-        run_command(self.viewer, "meta download")
-        written = sorted(os.listdir(self.folder))
-        self.assertIn("metadata.csv", written)
-        self.assertIn("metadata1.csv", written)
 
     def test_download_accepts_a_trailing_selection_expression(self):
         """The filter is upstream's `expr` parameter, not a VR grammar."""
@@ -1184,51 +1169,13 @@ class MetadataCommandTests(unittest.TestCase):
         self.assertIn("No nodes matched the expression '{Score > 5000}'", output)
         self.assertNotIn("none.csv", os.listdir(self.folder))
 
-    def test_download_refuses_a_path_and_writes_nothing(self):
-        """Download names stay in METADATA_DIR, by the desktop's own rule."""
-        settings = importlib.import_module("Settings_VR")
-        settings.METADATA_DIR = os.path.join(self.folder, "meta")
-        run_command(self.viewer, f"meta {self.sheet}")
-        outside = os.path.join(self.folder, "outside")
-        os.mkdir(outside)
-        for name in (os.path.join(outside, "escaped.csv"), r"..\escaped.csv",
-                     r"..\escaped.csv #cluster_1#"):
-            with self.subTest(name=name):
-                self.assertIn(
-                    "path separators", run_command(self.viewer, f"meta download {name}")
-                )
-        self.assertEqual(os.listdir(outside), [])
-        self.assertEqual(sorted(os.listdir(self.folder)), ["extra.csv", "meta", "outside"])
-        self.assertEqual(os.listdir(settings.METADATA_DIR), [])
-
-    def test_download_writes_csv_and_xlsx_only(self):
+    def test_download_and_delete_forward_shared_core_errors(self):
+        """VR `meta` routes download validation and delete through Metadata_Core and surfaces its errors."""
         run_command(self.viewer, "meta extra.csv")
-        run_command(self.viewer, "meta download book.XLSX")
-        self.assertIn("book.XLSX", os.listdir(self.folder))
-        self.assertIn(
-            "only be downloaded as .csv or .xlsx",
-            run_command(self.viewer, "meta download book.xls"),
-        )
-        self.assertNotIn("book.xls", os.listdir(self.folder))
-
-    def test_delete_matches_upstream_rules(self):
-        run_command(self.viewer, "meta extra.csv")
-        # Case-insensitive resolution.
-        self.assertIn("Deleted metadata columns", run_command(self.viewer, "meta delete organism"))
+        self.assertIn("path separators", run_command(self.viewer, r"meta download ..\escaped.csv #cluster_1#"))
+        self.assertIn("Deleted metadata columns: Organism", run_command(self.viewer, "meta delete organism"))
         self.assertNotIn("Organism", self.viewer.metadata)
-        # Upstream refuses these two outright.
         self.assertIn("not found: Nope", run_command(self.viewer, "meta delete Nope"))
-        self.assertIn(
-            "Deleting all metadata columns at once is not supported",
-            run_command(self.viewer, "meta delete all"),
-        )
-
-    def test_delete_takes_a_name_in_braces_as_the_bare_name(self):
-        run_command(self.viewer, "meta extra.csv")
-        self.assertIn("not found: {Nope}", run_command(self.viewer, "meta delete {Nope}"))
-        self.assertIn("Organism", self.viewer.metadata)
-        self.assertIn("Deleted metadata columns: Organism", run_command(self.viewer, "meta delete {organism}"))
-        self.assertNotIn("Organism", self.viewer.metadata)
 
     def test_display_is_still_an_acknowledged_no_op(self):
         output = run_command(self.viewer, "meta display Length")

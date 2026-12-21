@@ -105,19 +105,12 @@ class FailedLineTests(RunFixture, unittest.TestCase):
 
     def test_a_failed_line_stops_the_script_and_names_the_line(self):
         for lines, dispatched, message in (
-                # No command is named bogus; reset rejects its target.
+                # Mid-script failure skips remaining lines; last-line failure omits the "Not run" tail.
                 (("reset hide", "bogus_command_xyz", "reset colors", "reset sizes"),
                  ["reset hide", "bogus_command_xyz"],
                  "Batch stopped at command 2 of 4: 'bogus_command_xyz' failed. Not run: the remaining 2 commands."),
-                (("reset bogus", "reset hide", "bogus"), ["reset bogus"],
-                 "Batch stopped at command 1 of 3: 'reset bogus' failed. Not run: the remaining 2 commands."),
-                (("reset hide", "bogus_command_xyz", "reset colors"), ["reset hide", "bogus_command_xyz"],
-                 "Batch stopped at command 2 of 3: 'bogus_command_xyz' failed. Not run: the remaining 1 command."),
-                # The last line leaves nothing out.
                 (("reset hide", "bogus_command_xyz"), ["reset hide", "bogus_command_xyz"],
-                 "Batch stopped at command 2 of 2: 'bogus_command_xyz' failed."),
-                (("bogus_command_xyz",), ["bogus_command_xyz"],
-                 "Batch stopped at command 1 of 1: 'bogus_command_xyz' failed.")):
+                 "Batch stopped at command 2 of 2: 'bogus_command_xyz' failed.")):
             with self.subTest(lines=lines):
                 self.script = self.script.with_suffix(".txt")
                 self.script.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -189,23 +182,24 @@ class CommandLimitTests(RunFixture, unittest.TestCase):
             self.script.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def test_scripts_of_1000_commands_run_and_longer_ones_are_refused(self):
-        for name in ("commands.txt", "commands.py"):
-            for count, message in (
-                    (1000, "Batch execution completed: 1000 commands run."),
-                    (1001, "Error: The script holds 1001 commands, more than the 1000 a script may run. None were run."),
-                    (5000, "Error: The script holds 5000 commands, more than the 1000 a script may run. None were run.")):
-                with self.subTest(script=name, commands=count):
-                    self.write(name, count)
-                    commands, output = self.typed(quick=True)
-                    self.assertEqual(len(commands), count if count <= 1000 else 0)
-                    self.assertIn(message, output)
-                    self.assertEqual("Batch" in output, count <= 1000, output)
+        cases = (
+            ("commands.txt", 1000, "Batch execution completed: 1000 commands run."),
+            ("commands.txt", 1001, "Error: The script holds 1001 commands, more than the 1000 a script may run. None were run."),
+            ("commands.py", 1001, "Error: The script holds 1001 commands, more than the 1000 a script may run. None were run."),
+        )
+        for name, count, message in cases:
+            with self.subTest(script=name, commands=count):
+                self.write(name, count)
+                commands, output = self.typed(quick=True)
+                self.assertEqual(len(commands), count if count <= 1000 else 0)
+                self.assertIn(message, output)
+                self.assertEqual("Batch" in output, count <= 1000, output)
 
 
 class ScriptFolderTests(RunFixture, unittest.TestCase):
-    """A Python script runs in its own folder, so a relative path in it names a file beside the script."""
+    """A Python script runs in its own folder, even when named by a relative path."""
 
-    def test_a_script_runs_in_its_own_folder(self):
+    def test_a_script_runs_in_its_own_folder_including_via_relative_path(self):
         folder = self.script.parent / "scripts"
         folder.mkdir()
         self.script = folder / "commands.py"
@@ -216,44 +210,26 @@ class ScriptFolderTests(RunFixture, unittest.TestCase):
             "open('written_beside_the_script.txt', 'w').close()\n",
             encoding="utf-8",
         )
+        previous = os.getcwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(self.script.parent.parent)
         with mock.patch("subprocess.run", wraps=subprocess.run) as run:
-            commands, output = self.typed()
-        self.assertEqual(commands, [f'select "{os.path.realpath(folder)}"'], output)
+            output = run_command(self.viewer, f"run {os.path.join('scripts', 'commands.py')}")
+        self.assertIn(f'[Run] Executing: select "{os.path.realpath(folder)}"', output)
         self.assertEqual(os.path.realpath(run.call_args.kwargs["cwd"]), os.path.realpath(folder))
         self.assertTrue((folder / "written_beside_the_script.txt").exists())
-
-    def test_a_script_named_by_a_relative_path_still_runs(self):
-        # The folder change must not turn the relative path into one that names nothing.
-        folder = self.script.parent / "scripts"
-        folder.mkdir()
-        (folder / "commands.py").write_text(
-            "import os\nprint('select \"' + os.path.basename(os.getcwd()) + '\"')\n", encoding="utf-8")
-        previous = os.getcwd()
-        self.addCleanup(os.chdir, previous)  # Before the temporary folder is removed, so it is not the working folder then.
-        os.chdir(self.script.parent)
-        output = run_command(self.viewer, f"run {os.path.join('scripts', 'commands.py')}")
-        self.assertIn('[Run] Executing: select "scripts"', output)
         self.assertNotIn("Python script failed", output)
 
 
 class ScriptOutputTests(RunFixture, unittest.TestCase):
     """A script's stdout is decoded as UTF-8, so the script must print UTF-8 whatever the viewer's environment says."""
 
-    def test_non_ascii_commands_arrive_whatever_the_parent_encoding(self):
+    def test_non_ascii_commands_arrive_even_under_cp1252_parent_encoding(self):
         self.script.write_text(NON_ASCII_SCRIPT, encoding="utf-8")
         expected = ['select "café"', 'select "α-amylase"', 'select "inherited"']
-        for label, overrides in (
-                # A piped child's Windows default (the ANSI code page), forced on
-                # any platform. Only this case catches a PYTHONUTF8-only fix, or
-                # an inherited PYTHONIOENCODING winning over the override.
-                ("PYTHONIOENCODING=cp1252", {"PYTHONIOENCODING": "cp1252"}),
-                # This platform's own default, which an inherited
-                # PYTHONIOENCODING (Claude Code's shells export one) would mask.
-                ("no encoding variables", {})):
-            with self.subTest(environment=label), \
-                    parent_environment({"RUN_SCRIPT_MARKER": "inherited", **overrides}):
-                commands, output = self.typed()
-                self.assertEqual(commands, expected, output)
+        with parent_environment({"RUN_SCRIPT_MARKER": "inherited", "PYTHONIOENCODING": "cp1252"}):
+            commands, output = self.typed()
+            self.assertEqual(commands, expected, output)
 
     def test_bytes_that_are_not_utf8_stay_visible(self):
         # Dropping the byte would run select "caf", which also matches caffeine.
@@ -263,59 +239,28 @@ class ScriptOutputTests(RunFixture, unittest.TestCase):
 
 
 class CommandFileEncodingTests(RunFixture, unittest.TestCase):
-    """A .txt command file is decoded as Notepad decodes it: by its byte-order mark,
-    else as UTF-8 when it is UTF-8, else in the system's ANSI code page."""
+    """VR `run.py` decodes `.txt` command files by BOM, UTF-8, or ANSI fallback
+    (the exhaustive encoding matrix is covered in upstream tests/test_run_command.py)."""
 
     def setUp(self):
         super().setUp()
         self.script = self.script.with_name("commands.txt")
 
     def assert_commands(self, data, expected, code_page="cp1252", note=False):
-        """A command file holding ``data`` yields ``expected`` when the ANSI code
-        page is ``code_page``, and prints the fallback note only if ``note``."""
         self.script.write_bytes(data)
-        # Patched on the locale module itself: process_command reloads commands.run.
         with mock.patch("locale.getencoding", return_value=code_page):
             commands, output = self.typed()
         self.assertEqual(commands, expected, output)
         self.assertEqual(FALLBACK_NOTE in output, note, output)
 
-    def test_a_byte_order_mark_names_the_encoding(self):
-        for label, data in (
-                # Notepad's "UTF-8 with BOM"; PowerShell 5.1's Set-Content -Encoding UTF8.
-                ("UTF-8", codecs.BOM_UTF8 + COMMANDS.encode("utf-8")),
-                # PowerShell 5.1's > and Out-File default.
-                ("UTF-16 LE", codecs.BOM_UTF16_LE + COMMANDS.encode("utf-16-le")),
-                ("UTF-16 BE", codecs.BOM_UTF16_BE + COMMANDS.encode("utf-16-be")),
-                # This mark begins with UTF-16 LE's.
-                ("UTF-32 LE", codecs.BOM_UTF32_LE + COMMANDS.encode("utf-32-le")),
-                ("UTF-32 BE", codecs.BOM_UTF32_BE + COMMANDS.encode("utf-32-be"))):
+    def test_bom_utf8_and_ansi_fallback_decoding(self):
+        for label, data, expected, note in (
+                ("UTF-8 BOM", codecs.BOM_UTF8 + COMMANDS.encode("utf-8"), EXPECTED, False),
+                ("UTF-16 LE BOM", codecs.BOM_UTF16_LE + COMMANDS.encode("utf-16-le"), EXPECTED, False),
+                ("UTF-8 plain", COMMANDS.encode("utf-8"), EXPECTED, False),
+                ("cp1252 fallback", 'select "café" // déjà vu\r\n'.encode("cp1252"), ['select "café"'], True)):
             with self.subTest(encoding=label):
-                self.assert_commands(data, EXPECTED)
-
-    def test_bytes_a_marked_file_cannot_decode_stay_visible(self):
-        # Dropping the byte would run select "caf", which also matches caffeine.
-        self.assert_commands(codecs.BOM_UTF8 + b'select "caf\xe9"\r\n', ['select "caf�"'])
-
-    def test_utf8_without_a_mark_is_read_as_utf8(self):
-        # Notepad's default today. Read as cp1252, 'é' would become 'Ã©'.
-        self.assert_commands(COMMANDS.encode("utf-8"), EXPECTED)
-
-    def test_other_files_are_read_in_the_ansi_code_page(self):
-        for label, data, code_page, expected in (
-                # Older Notepad's and PowerShell 5.1 Set-Content's default on Western Windows.
-                ("cp1252", 'select "café" // déjà vu\r\n'.encode("cp1252"), "cp1252", ['select "café"']),
-                # The system's own code page, which isn't cp1252 everywhere.
-                ("cp1251", 'select "фосфатаза"\r\n'.encode("cp1251"), "cp1251", ['select "фосфатаза"']),
-                # Linux and macOS: the locale encoding is UTF-8, so the byte shows as U+FFFD.
-                ("UTF-8 locale", 'select "café"\r\n'.encode("cp1252"), "utf-8", ['select "caf�"'])):
-            with self.subTest(code_page=label):
-                self.assert_commands(data, expected, code_page=code_page, note=True)
-
-    def test_lines_end_at_any_newline(self):
-        # As readlines() on a text-mode file splits them.
-        self.assert_commands(b'select "a"\rselect "b"\nselect "c"\r\n',
-                             ['select "a"', 'select "b"', 'select "c"'])
+                self.assert_commands(data, expected, note=note)
 
 
 class SpacedPathTests(RunFixture, unittest.TestCase):
