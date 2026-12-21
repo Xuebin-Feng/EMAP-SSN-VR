@@ -3727,8 +3727,8 @@ if __name__ == "__main__":
                     live=_current_color_note,
                 ),
                 "INITIAL_NODE_COLOR": Tip(
-                    translate("Config", "Baseline fill color applied to all nodes when the network is first loaded."),
-                    details=(translate("Config", "Serves as the default background color before custom cluster or metadata coloring is applied."),),
+                    translate("Config", "Default fill color for nodes that have not been explicitly colored or have been reset to default."),
+                    details=(translate("Config", "Applies to unmodified and default-reset nodes before custom cluster or metadata coloring is applied."),),
                     live=_current_color_note,
                 ),
                 "HOVER_COLOR": Tip(
@@ -6060,7 +6060,7 @@ if __name__ == "__main__":
             # stays: Settings_VR republishes it as NEIGHBOR_COLOR, which is the key
             # the VR client actually reads.
             color_labels = {
-                "INITIAL_NODE_COLOR": translate("Config", "Initial Node Color:"),
+                "INITIAL_NODE_COLOR": translate("Config", "Default Node Color:"),
                 "HOVER_COLOR": translate("Config", "Highlight Color:"),
                 "CONNECTED_NODE_COLOR": translate("Config", "Connected Node Color:"),
                 "EDGE_COLOR": translate("Config", "Edge Color:"),

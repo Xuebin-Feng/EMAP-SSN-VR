@@ -361,7 +361,12 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
         <translation type="unfinished">仅当“所选缓存文件”设为 `{entry}` 时可编辑。</translation>
     </message>
     <message>
-        <location line="+1191"/>
+        <location line="+32"/>
+        <source>Applies to unmodified and default-reset nodes before custom cluster or metadata coloring is applied.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+1159"/>
         <source>Compatible Folder: {folder}</source>
         <translation type="unfinished">兼容文件夹：{folder}</translation>
     </message>
@@ -459,12 +464,11 @@ A new 3D workspace folder will be created when generating a layout.</source>
         <translation type="unfinished">可指定为标准颜色名称或十六进制代码（如 `grey`、`#333333`）。</translation>
     </message>
     <message>
-        <location line="+6"/>
         <source>Serves as the default background color before custom cluster or metadata coloring is applied.</source>
-        <translation type="unfinished">在应用按簇或元数据的自定义着色之前作为默认颜色。</translation>
+        <translation type="obsolete">在应用按簇或元数据的自定义着色之前作为默认颜色。</translation>
     </message>
     <message>
-        <location line="+5"/>
+        <location line="+11"/>
         <source>Provides high-contrast interactive visual feedback in the viewer.</source>
         <translation type="unfinished">在查看器中提供高对比度的交互视觉反馈。</translation>
     </message>

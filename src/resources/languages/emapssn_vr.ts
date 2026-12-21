@@ -194,7 +194,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Serves as the default background color before custom cluster or metadata coloring is applied.</source>
+        <source>Applies to unmodified and default-reset nodes before custom cluster or metadata coloring is applied.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

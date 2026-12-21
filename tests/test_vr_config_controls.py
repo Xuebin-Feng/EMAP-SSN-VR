@@ -412,6 +412,7 @@ class RichTipTests(unittest.TestCase):
                     QTextDocumentFragment.fromHtml(window.tip_panel.text()).toPlainText()
                 )
             report["colours"] = colours
+            report["initial_node_color_label"] = window.labels["INITIAL_NODE_COLOR"].text()
 
             combo = window.inputs["LAYOUT_DEVICE_SELECTION"]
             for index in reversed(range(combo.count())):
@@ -478,6 +479,7 @@ class RichTipTests(unittest.TestCase):
         self.assertEqual(self.report["port default"], self.report["default port"])
 
     def test_the_colour_fields_show_a_swatch_note_and_a_blank_one_none(self):
+        self.assertEqual(self.report["initial_node_color_label"], "Default Node Color:")
         for key, ok in self.report["colours"].items():
             with self.subTest(key=key):
                 self.assertTrue(ok)
