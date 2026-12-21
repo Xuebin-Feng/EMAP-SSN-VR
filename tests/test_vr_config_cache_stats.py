@@ -1269,7 +1269,7 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                         "Ref: a1 +5",
                         "missing_embed.h5",
                         "⚠",
-                        "local (Smith-Waterman)",
+                        "Local (Smith-Waterman)",
                         "Shorter Sequence",
                         "Top 10%",
                         "Min Occupancy 15%",

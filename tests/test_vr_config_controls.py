@@ -719,6 +719,14 @@ class NormalizationLabelTests(unittest.TestCase):
                 ]
 
             window._set_network_type_controls("alignment")
+            score_listing = [
+                [window.cb_score_mode.itemText(i) for i in range(window.cb_score_mode.count())],
+                [window.cb_score_mode.itemData(i) for i in range(window.cb_score_mode.count())],
+            ]
+            score_overrides = {
+                key: window._format_override_saved_value("ALIGNMENT_SCORE", key)
+                for key in ("global", "local")
+            }
             select(window.cb_score_mode, "global")
             select(combo, "alignment_length")
             global_listing, current_global = listing(), combo.currentText()
@@ -760,6 +768,8 @@ class NormalizationLabelTests(unittest.TestCase):
             chinese = listing()
             chinese_names = list(namespace["normalization_names"]().values())
             cls.report = {
+                "score_listing": score_listing,
+                "score_overrides": score_overrides,
                 "global": global_listing, "current_global": current_global,
                 "local": local_listing, "current_local": current_local,
                 "tip_rows": tip_rows, "restored": restored,
@@ -773,6 +783,15 @@ class NormalizationLabelTests(unittest.TestCase):
         if os.path.exists(settings_file):
             with open(settings_file, encoding="utf-8") as handle:
                 cls.saved_text = handle.read()
+
+    def test_score_mode_uses_capitalized_labels_over_lowercase_values(self):
+        expected_labels = ["Global (Needleman-Wunsch)", "Local (Smith-Waterman)"]
+        expected_values = ["global", "local"]
+        self.assertEqual(self.report["score_listing"], [expected_labels, expected_values])
+        self.assertEqual(
+            self.report["score_overrides"],
+            {"global": "Global (Needleman-Wunsch)", "local": "Local (Smith-Waterman)"},
+        )
 
     def test_a_global_score_offers_the_four_modes_in_words(self):
         self.assertEqual(self.report["global"], [self.WORDS, self.VALUES])
