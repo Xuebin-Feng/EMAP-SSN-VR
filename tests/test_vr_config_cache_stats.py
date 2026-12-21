@@ -1654,7 +1654,7 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                 select = namespace["select_combo_value"]
                 value = namespace["combo_value"]
                 cache_profile = namespace["CACHE_LOADED_PROFILE"]
-                self.assertEqual(cache_profile, "(loaded from cache)")
+                self.assertEqual(cache_profile, "(cache saved)")
                 ws = self._setup_workspace(project, namespace)
                 workers = []
                 window_globals = gui._request_cache_discovery.__globals__
@@ -1711,7 +1711,7 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                     phys_combo = gui.profile_selectors["simulation_physics"]
                     phys_content = gui.profile_content_widgets["simulation_physics"]
 
-                    # Before selecting a cache: (loaded from cache) is absent and custom VR values are active.
+                    # Before selecting a cache: (cache saved) is absent and custom VR values are active.
                     self.assertEqual(phys_combo.findData(cache_profile), -1)
                     self.assertEqual(value(phys_combo), "(custom)")
                     self.assertAlmostEqual(gui.inputs["SPRING_K"].value(), 16.5, places=2)
@@ -1719,7 +1719,7 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                     self.assertEqual(gui.inputs["DT"].text(), "0.015")
                     self.assertFalse(gui.inputs["AUTO_DT"].isChecked())
 
-                    # Discover and auto-select the saved 3D cache -> Tab 2 shows (loaded from cache), editable.
+                    # Discover and auto-select the saved 3D cache -> Tab 2 shows (cache saved), editable.
                     gui.cb_fasta.refresh_callback()
                     gui.cb_hdf5.refresh_callback()
                     gui.cb_msa.refresh_callback()
@@ -1730,7 +1730,7 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
 
                     self.assertGreaterEqual(phys_combo.findData(cache_profile), 0)
                     self.assertEqual(value(phys_combo), cache_profile)
-                    self.assertEqual(phys_combo.currentText(), "(loaded from cache)")
+                    self.assertEqual(phys_combo.currentText(), "(cache saved)")
                     self.assertTrue(phys_content.isEnabled())
                     self.assertTrue(gui.inputs["SPRING_K"].isEnabled())
                     self.assertTrue(gui.cb_layout_device.isEnabled())
@@ -1739,7 +1739,7 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                     self.assertFalse(gui.inputs["DT"].isEnabled())
                     self.assertEqual(gui._active_cache_overrides, {})
 
-                    # Editing a Tab 2 field keeps (loaded from cache) selected and raises an override badge.
+                    # Editing a Tab 2 field keeps (cache saved) selected and raises an override badge.
                     gui.inputs["SPRING_K"].setValue(11.5)
                     gui.cb_msa.setCurrentText("")
                     app.processEvents()
@@ -1766,7 +1766,7 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                     self.assertTrue(gui.inputs["DT"].isEnabled())
                     self.assertTrue(gui.override_badges["SPRING_K"].active)
 
-                    # Re-selecting (loaded from cache) restores cache physics and clears all Tab 2 ! badges
+                    # Re-selecting (cache saved) restores cache physics and clears all Tab 2 ! badges
                     # while keeping Tab 1 MSA_FILE override active.
                     select(phys_combo, cache_profile)
                     app.processEvents()
@@ -1781,7 +1781,7 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                     self.assertIn("MSA_FILE", gui._active_cache_overrides)
                     self.assertTrue(gui.override_badges["MSA_FILE"].active)
 
-                    # Saving while (loaded from cache) is selected NEVER persists "(loaded from cache)" or
+                    # Saving while (cache saved) is selected NEVER persists "(cache saved)" or
                     # overwrites viewer_settings_vr.json's custom physics values!
                     gui.inputs["SPRING_K"].setValue(11.5)
                     app.processEvents()
@@ -1795,7 +1795,7 @@ class WorkspaceCacheRedesignTests(unittest.TestCase):
                     saved_phys_dir = gui._saved_config_root() / "simulation_physics"
                     self.assertFalse((saved_phys_dir / f"{cache_profile}.json").exists())
 
-                    # Switching back to New Layout removes (loaded from cache) and restores pre-cache (custom) values!
+                    # Switching back to New Layout removes (cache saved) and restores pre-cache (custom) values!
                     gui.cb_cache_file.setCurrentIndex(0)
                     app.processEvents()
                     self.assertEqual(phys_combo.findData(cache_profile), -1)

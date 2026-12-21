@@ -423,14 +423,14 @@ PROFILE_TAB_DISPLAY_NAMES = {
     "directories": QT_TRANSLATE_NOOP("Config", "Directories"),
 }
 
-CACHE_LOADED_PROFILE = "(loaded from cache)"
+CACHE_LOADED_PROFILE = "(cache saved)"
 # The bracketed names are the Saved Config selector's own entries, whose stored
 # values a profile of the same name would duplicate.
 RESERVED_PROFILE_NAMES = {
     "custom",
     "default",
     "new",
-    "loaded from cache",
+    "cache saved",
     "(custom)",
     "(default)",
     "(new)",
@@ -438,7 +438,7 @@ RESERVED_PROFILE_NAMES = {
 }
 # What the selector shows for its own entries; a named profile shows its name.
 PROFILE_ITEM_LABELS = {
-    CACHE_LOADED_PROFILE: QT_TRANSLATE_NOOP("Config", "(loaded from cache)"),
+    CACHE_LOADED_PROFILE: QT_TRANSLATE_NOOP("Config", "(cache saved)"),
     "(custom)": QT_TRANSLATE_NOOP("Config", "(custom)"),
     "(default)": QT_TRANSLATE_NOOP("Config", "(default)"),
     "(new)": QT_TRANSLATE_NOOP("Config", "(new)"),
