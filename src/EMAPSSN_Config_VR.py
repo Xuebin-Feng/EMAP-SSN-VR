@@ -3234,7 +3234,7 @@ if __name__ == "__main__":
                         kind="error",
                     )
                     self.layout_run_panel.set_state(
-                        "danger", translate("Config", "Viewer launch failed")
+                        "danger", translate("Config", "Viewer Launch Failed")
                     )
                 if hasattr(self, "btn_view_layout_log") and not self._is_showing_layout_log():
                     self.btn_view_layout_log.set_run_state("danger", show_if_active=True)
@@ -3330,7 +3330,9 @@ if __name__ == "__main__":
 
             self._consistency_checks = None
             self._consistency_report_html = None
-            self._show_tip_panel()
+            show_tip = getattr(self, "_show_tip_panel", None)
+            if callable(show_tip):
+                show_tip()
             self.tip_panel.setStatus("info", translate("Config", "Running Consistency Check..."))
             from PySide6.QtWidgets import QApplication
             QApplication.processEvents()
@@ -5925,7 +5927,9 @@ if __name__ == "__main__":
             self._statistics_percent = -1
             self._statistics_status_html = None
             self._update_statistics_button()
-            self._show_tip_panel()
+            show_tip = getattr(self, "_show_tip_panel", None)
+            if callable(show_tip):
+                show_tip()
             self._show_statistics_progress(0.0)
             worker = StatisticsWorker(request_id, hdf5_path, fasta_path, score_mode, norm_mode)
             self._statistics_workers[request_id] = worker
@@ -7346,7 +7350,9 @@ if __name__ == "__main__":
                     return
 
         def save_only(self):
-            self._show_tip_panel()
+            show_tip = getattr(self, "_show_tip_panel", None)
+            if callable(show_tip):
+                show_tip()
             self.save_settings()
 
     set_app_user_model_id(VR_CONFIG_APP_USER_MODEL_ID)  # before the first window: the taskbar says EMAP-SSN

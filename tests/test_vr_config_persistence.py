@@ -1134,12 +1134,21 @@ class VRConfigEmbeddedLayoutLogTests(unittest.TestCase):
                     self.assertEqual(len(viewer_calls), 1)
                     self.assertFalse(critical.called, critical.call_args)
 
-                self.assertEqual(window.layout_run_panel.status_label.full_text(), "Layout ready")
+                self.assertEqual(window.layout_run_panel.status_label.full_text(), "Layout Ready")
+                log_tips_tl = window.layout_run_panel.btn_tips.mapTo(window.bottom_info_stack, QPoint(0, 0))
+                log_tips_right = log_tips_tl.x() + window.layout_run_panel.btn_tips.width()
                 window.layout_run_panel.btn_tips.click()
+                app.processEvents()
                 self.assertFalse(window.bottom_info_stack.showing_log())
                 self.assertTrue(window.btn_view_layout_log.isVisible())
-                self.assertEqual(window.btn_view_layout_log.text(), "Layout ready")
+                self.assertEqual(window.btn_view_layout_log.text(), "Layout Ready")
                 self.assertEqual(window.btn_view_layout_log.icon_name, "square-terminal")
+                pill_tl = window.btn_view_layout_log.mapTo(window.bottom_info_stack, QPoint(0, 0))
+                self.assertEqual(pill_tl.y(), log_tips_tl.y())
+                self.assertEqual(window.btn_view_layout_log.height(), window.layout_run_panel.btn_tips.height())
+                self.assertEqual(window.btn_view_layout_log.iconSize(), window.layout_run_panel.btn_tips.iconSize())
+                if not window.tip_panel.verticalScrollBar().isVisible():
+                    self.assertEqual(pill_tl.x() + window.btn_view_layout_log.width(), log_tips_right)
 
                 _cwd, _env, kw = viewer_calls[0]
                 snap = Path(kw["settings_path"])
