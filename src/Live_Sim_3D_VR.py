@@ -543,11 +543,6 @@ class LiveSim3DController:
         with self._lock:
             return self._mode
 
-    @property
-    def last_summary(self) -> Optional[PlaySummary]:
-        with self._lock:
-            return self._last_summary
-
     def status_snapshot(self) -> dict:
         with self._lock:
             return {

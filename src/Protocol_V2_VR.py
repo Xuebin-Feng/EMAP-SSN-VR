@@ -652,10 +652,6 @@ class OutboundFrameQueue:
             or self._status_dict is not None
         )
 
-    def has_pending(self) -> bool:
-        with self._cond:
-            return self._has_pending_locked()
-
     def pop_encoded_frames(self, timeout: float = 0.2) -> list[bytes]:
         """Block until at least one v2 frame is queued, returning encoded bytes in priority order.
 

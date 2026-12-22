@@ -109,36 +109,35 @@ class LaunchTargetTests(unittest.TestCase):
         self.assertNotIn("EMAPSSN_Viewer.py", script)
         self.assertEqual(captured["title"], "EMAP-SSN VR Viewer")
 
-    def test_generator_still_comes_from_the_parent_checkout(self):
-        """opt_vr owns no pipeline; layouts are built by the main program."""
+    def test_generator_runs_embedded_without_terminal_fallback(self):
+        """opt_vr owns no pipeline; layout generation always delegates to the embedded runner."""
         with vr_config_session() as session:
             namespace = session.namespace
-            captured = {}
+            runner = mock.Mock(name="runner")
+            runner.start.return_value = object()
+            terminal = mock.Mock(side_effect=AssertionError("generator terminal must not open"))
+            namespace["_handoff_to_layout_generator"].__globals__["launch_in_terminal"] = terminal
 
-            def fake(argv, **kwargs):
-                captured["argv"] = [str(a) for a in argv]
-                return None
+            result = namespace["_handoff_to_layout_generator"](
+                _bootstrap_vr.PROJECT_ROOT,
+                "layout.json",
+                {},
+                executable="/python",
+                launch_viewer=True,
+                runner=runner,
+                expected_cache_path="out.h5",
+                viewer_snapshot="snap.json",
+            )
+            self.assertIs(result, runner.start.return_value)
+            runner.start.assert_called_once()
+            terminal.assert_not_called()
 
-            namespace["_handoff_to_layout_generator"].__globals__["launch_in_terminal"] = fake
-            namespace["_handoff_to_layout_generator"](
-                "ignored", "layout.json", {}, executable="/python", launch_viewer=False
-            )
-            generator_only = list(captured["argv"])
-            namespace["_handoff_to_layout_generator"](
-                "ignored", "layout.json", {}, executable="/python", launch_viewer=True
-            )
-            captured["vr_argv"] = list(captured["argv"])
-            captured["argv"] = generator_only
-        script = captured["argv"][2]
-        self.assertTrue(
-            os.path.samefile(
-                script,
-                os.path.join(_bootstrap_vr.SRC_DIR, "Layout_Cache_Generator.py"),
-            ),
-            f"generator resolved to {script}",
-        )
-        self.assertEqual(captured["vr_argv"][2], os.path.join(VR_SRC, "Layout_Launcher_VR.py"))
-        self.assertNotIn("--launch-viewer", captured["vr_argv"])
+            with self.assertRaisesRegex(RuntimeError, "Embedded layout runner is required"):
+                namespace["_handoff_to_layout_generator"](
+                    _bootstrap_vr.PROJECT_ROOT, "layout.json", {}, executable="/python"
+                )
+            terminal.assert_not_called()
+            self.assertFalse(os.path.exists(os.path.join(VR_SRC, "Layout_Launcher_VR.py")))
 
 
 class ConfigPersistenceTests(unittest.TestCase):

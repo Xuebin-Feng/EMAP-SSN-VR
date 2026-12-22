@@ -50,22 +50,6 @@ def simplify_node_label(header):
     # 3. Ultimate fallback: Return the first word (Standard FASTA ID format)
     return header.split()[0] if header else ""
 
-def sort_labels(labels):
-    def key_func(k):
-        try:
-            # Split the label by the decimal point
-            parts = str(k).split('.')
-            major = int(parts[0])
-            # If there's a decimal, grab the integer after it. Otherwise, it's 0.
-            minor = int(parts[1]) if len(parts) > 1 else 0
-            
-            # Return a tuple for sorting (e.g., (188, 10) vs (188, 6))
-            return (major, minor)
-        except:
-            return (0, 0)
-            
-    return sorted(labels, key=key_func)
-
 def hex_to_rgba(hex_code):
     # Imported lazily, as upstream Command_Engine does. A module-level import
     # put matplotlib on the critical path of every command that touches this

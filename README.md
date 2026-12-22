@@ -130,7 +130,6 @@ opt_vr/
     ├── EMAPSSN_Viewer_VR.py             # VR viewer and VR client bridge
     ├── Protocol_V2_VR.py                # Protocol v2 binary framing, negotiation & coalescer
     ├── Live_Sim_3D_VR.py                # Qt-free 3D live SSN simulation & voxel repacking
-    ├── Layout_Launcher_VR.py            # generates a new 3D cache, then opens the VR viewer
     ├── Settings_VR.py                   # Qt-free settings layer
     ├── Viewer_Utils_VR.py               # sequence and colour helpers
     ├── Player_Build_VR.py                # reads the installed client and the pin
@@ -256,8 +255,7 @@ Layout**, **Simulation & Physics**, **Visual Effects**, **Directories**), saved-
 profiles (omitted on Tab 1; including `(cache saved)` on Tab 2), **Default Node Color**
 (`INITIAL_NODE_COLOR`), live in-place Theme Color / Dark Mode / High Contrast crossfade
 with palette pickers, the embedded **Live Layout Generation Log** inside the bottom
-Tip Panel (`src/desktop/Layout_Run_Panel.py`, with `src/Layout_Launcher_VR.py` kept as
-the terminal fallback), network statistics, live field gating, the unified **`Use Top %` /
+Tip Panel (`src/desktop/Layout_Run_Panel.py`), network statistics, live field gating, the unified **`Use Top %` /
 `Use Score`** SSN edge-filter switch, physics defaults such as
 `RMSD_THRESHOLD = 0.0001`, live amber `!` override badges, and input consistency
 checks — behaves consistently with the main program (VR Config retains the
@@ -274,7 +272,7 @@ every difference is deliberate:
 | starts in the project root (`os.chdir`); launches from there | the window lists folders by relative path, as the desktop one does from the root its launcher starts it in; the VR launcher starts in `opt_vr` |
 | `viewer_settings_vr.json` in `opt_vr` (`OPT_VR_DIR`) | the desktop program's settings are never touched |
 | launches `src/EMAPSSN_Viewer_VR.py` | the VR viewer, not the desktop one |
-| embedded `Layout_Run_Panel` hands off to `EMAPSSN_Viewer_VR.py` (`src/Layout_Launcher_VR.py` as terminal fallback) | generates the 3D cache live inside the Tip Panel with zero terminal popup, refreshes the cache list, and opens the VR viewer (the shared generator's `--launch-viewer` would open the desktop one) |
+| embedded `Layout_Run_Panel` hands off to `EMAPSSN_Viewer_VR.py` | generates the 3D cache live inside the Tip Panel with zero terminal popup, refreshes the cache list, and opens the VR viewer (the shared generator's `--launch-viewer` would open the desktop one) |
 | flat settings snapshot | `Settings_VR` reads flat keys, and the desktop document encoder would drop every VR-only one |
 | `layout_dimensions=3` forced | into cache identity and layout generation |
 | `Selected Cache File` dropdown + **Cache Preview** card on Tab 1 | VR 3D layouts have no 2D thumbnail cards, so VR Config keeps the compact dropdown and preview panel |
