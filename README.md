@@ -152,10 +152,13 @@ opt_vr/
 sanitization, embedding generation, alignment, network construction and layout
 generation are all the main program's responsibility. This package:
 
-- reads a layout cache published by `src/Layout_Cache_Generator.py`,
-- checks that cache against the FASTA and network it was built from and takes
-  its analysis settings, edge filter included, from the cache, as the desktop
-  viewer does,
+- reads a v2 workspace layout cache published by `src/Layout_Cache_Generator.py`
+  (or saved by `save`),
+- checks that cache against the FASTA and network it was built from, loads its
+  self-describing Tab 1 + Tab 2 `session_config_json` (including edge filter and
+  physics settings), and applies any explicit Tab 1 / Tab 2 launch overrides
+  configured in VR Config while keeping the cache's saved positions and styles,
+  as the desktop viewer does,
 - rebuilds the edge list with the main program's own `prepare_network`, so VR
   edge filtering is identical to the desktop viewer's,
 - loads the optional MSA and embedding with the main program's own
@@ -248,11 +251,18 @@ resolves inside `opt_vr`.
 `src/EMAPSSN_Config.py`**, rebased onto the
 submodule. That is deliberate: reimplementing it by hand produced a window that
 merely resembled the original and kept turning out to be missing things. A copy
-is identical by construction, so every feature — saved-config profiles, network
-statistics, colour pickers, live field gating, the unified **`Use Top %` /
+is identical by construction, so every feature — the 4-tab layout (**Inputs &
+Layout**, **Simulation & Physics**, **Visual Effects**, **Directories**), saved-config
+profiles (omitted on Tab 1; including `(cache saved)` on Tab 2), **Default Node Color**
+(`INITIAL_NODE_COLOR`), live in-place Theme Color / Dark Mode / High Contrast crossfade
+with palette pickers, the embedded **Live Layout Generation Log** inside the bottom
+Tip Panel (`src/desktop/Layout_Run_Panel.py`, with `src/Layout_Launcher_VR.py` kept as
+the terminal fallback), network statistics, live field gating, the unified **`Use Top %` /
 `Use Score`** SSN edge-filter switch, physics defaults such as
-`RMSD_THRESHOLD = 0.0001`, and input consistency checks — behaves exactly as it
-does in the main program.
+`RMSD_THRESHOLD = 0.0001`, live amber `!` override badges, and input consistency
+checks — behaves consistently with the main program (VR Config retains the
+`Selected Cache File` dropdown + **Cache Preview** card on Tab 1 where desktop
+Config uses visual thumbnail cards).
 
 Most of the differences are the VR client block on the Visual Effects tab, and
 every difference is deliberate:
@@ -264,9 +274,10 @@ every difference is deliberate:
 | starts in the project root (`os.chdir`); launches from there | the window lists folders by relative path, as the desktop one does from the root its launcher starts it in; the VR launcher starts in `opt_vr` |
 | `viewer_settings_vr.json` in `opt_vr` (`OPT_VR_DIR`) | the desktop program's settings are never touched |
 | launches `src/EMAPSSN_Viewer_VR.py` | the VR viewer, not the desktop one |
-| a new cache goes through `src/Layout_Launcher_VR.py` | it generates the 3D cache, then opens the VR viewer; the shared generator's `--launch-viewer` would open the desktop one |
+| embedded `Layout_Run_Panel` hands off to `EMAPSSN_Viewer_VR.py` (`src/Layout_Launcher_VR.py` as terminal fallback) | generates the 3D cache live inside the Tip Panel with zero terminal popup, refreshes the cache list, and opens the VR viewer (the shared generator's `--launch-viewer` would open the desktop one) |
 | flat settings snapshot | `Settings_VR` reads flat keys, and the desktop document encoder would drop every VR-only one |
 | `layout_dimensions=3` forced | into cache identity and layout generation |
+| `Selected Cache File` dropdown + **Cache Preview** card on Tab 1 | VR 3D layouts have no 2D thumbnail cards, so VR Config keeps the compact dropdown and preview panel |
 | 3D wording in four tooltips | `TARGET_CACHE_FILE`, `LAYOUT_METHOD`, `SAVED_LAYOUT_DIR` and `PACKING_GEOMETRY` describe the 3D caches and the cube or ball VR packs components into, where the source's describe 2D layouts and a flat outline |
 | VR client block on **Visual Effects** | host, port, distance scale, edge budget, client folder, **Quit with VR Client**; a client folder saved for the Unity client is migrated |
 | removed controls | see below |
@@ -297,25 +308,31 @@ The viewer never computes a layout. If you need a cache without the GUI:
 python src/Layout_Cache_Generator.py <layout_settings.json>
 ```
 
-3D caches are published to their own folder, suffixed `_3D`, and carry a
-distinct manifest id, so they never collide with the 2D cache built from the
-same inputs. A 2D cache still opens; its coordinates are lifted onto the
-`z = 0` plane and a warning is printed. `save` is unavailable in that case,
-because it would write 3D coordinates into a 2D layout folder. In a 3D session,
-`save` writes a new version beside the cache the session opened. Opening a
-version `save` wrote restores its session as the desktop viewer does: colours,
-sizes, shapes, visibility, render order, clusters, groups, the last clustering
-parameters and custom attributes.
+3D caches are published to their own v2 workspace folder (`schema_version: 2`),
+named `<fasta>_[<network_label>]_<SSN|UMAP|PaCMAP>_3D`, keyed strictly by
+`(sequence_sha256, network_sha256, layout_mode)` so they never collide with the
+2D cache built from the same inputs while keeping all scoring, cutoff, k-NN, and
+physics variants for the same `(sequence, network, method)` together. A 2D cache
+still opens; its coordinates are lifted onto the `z = 0` plane and a warning is
+printed. `save` is unavailable in that case, because it would write 3D
+coordinates into a 2D layout folder. In a 3D session, `save` writes a new version
+beside the cache the session opened, recording portable relative/alias paths in
+its self-describing `session_config_json`. Opening a version `save` wrote restores
+its session as the desktop viewer does: colours, sizes, shapes, visibility, render
+order, clusters, groups, the last clustering parameters and custom attributes.
 
-Before a cache opens, the viewer checks it the way the desktop viewer does. It
-takes the cache's own analysis settings (alignment score, normalization, edge
-filter, the UMAP or PaCMAP settings and `BOX_SCALE`), so an edge filter in
-`viewer_settings_vr.json` does not override the cache's; the desktop viewer
-ignores one too and narrows an open cache with its edge-threshold slider. With no cache pinned, the settings' edge filter — chosen in VR Configuration
-with the **`Use Top %` / `Use Score`** switch (`SIMILARITY_THRESHOLD` or
-`TOP_EDGE_PERCENT`) — selects the cache, so to see another filter in VR, change
-it and use **Save & Run** (new physics simulations use the same defaults as
-desktop Config, including `RMSD_THRESHOLD = 0.0001`). The viewer then hashes the
+Before a cache opens, the viewer checks it the way the desktop viewer does. Selecting
+an existing `.h5` cache in VR Configuration inspects its embedded `session_config_json`
+in the **Cache Preview** card and auto-fills Tab 1 (**Inputs & Layout**) and Tab 2
+(**Simulation & Physics**, showing `(cache saved)`). Editing any cache-bound Tab 1 or
+Tab 2 field (scoring, normalization, the **`Use Top %` / `Use Score`** edge filter,
+k-NN parameters, MSA/embedding bindings, or physics/packing settings) displays a live
+amber `!` override badge showing the saved cache value; clicking **Save & Run** opens
+that cache's saved positions, styles, visibility, render order, clusters, and groups
+with your overrides applied (ready for live 3D `play`, `repack`, and `save`). To
+generate a fresh 3D layout from scratch, select **New Layout** and click **Save & Run**
+(new physics simulations use the same defaults as desktop Config, including
+`RMSD_THRESHOLD = 0.0001`). The viewer then hashes the
 files `NODE_FASTA_FILE` and `INPUT_HDF5` name, which must be the files the cache
 was built from, byte for byte, and requires the cache's nodes to match that
 network filtered by the FASTA. If a check fails, the viewer exits and names the cause,
@@ -347,7 +364,7 @@ the headless VR process stays headless. It resolves every relative directory
 against the project root, as the GUI does, with `Cache_Files_VR` as the cache
 folder's default; only the VR client build resolves inside `opt_vr`.
 
-The VR Configuration GUI shows the language its 🌐 dropdown names, the one
+The VR Configuration GUI shows the language its <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/icons/globe-dark.svg"><img src="docs/assets/icons/globe-light.svg" width="15" height="15" alt=""></picture> dropdown names, the one
 setting every EMAP-SSN window shares. The texts it shares with the desktop
 Configuration come from the main program's catalog; its own, such as the VR
 client's fields and notes, from `src/resources/languages/emapssn_vr.ts`.
@@ -390,7 +407,7 @@ override needs a reason that survives being said out loud:
 
 | Override | Why it cannot be shared |
 | --- | --- |
-| `agent`, `esmfold`, `tree` | Driven end-to-end through the Viewer web server, which is out of scope for this port (`tree` opens a browser page, and upstream's module cannot even be loaded without PySide6). Stubs that explain, instead of an AttributeError inside a web backend. |
+| `agent`, `dca` (`msa`), `esmfold`, `tree` | Driven end-to-end through the Viewer web server, which is out of scope for this port (`dca`, `esmfold`, and `tree` open browser pages, and upstream's modules cannot even be loaded without PySide6). Stubs that explain, instead of an AttributeError inside a web backend. |
 | `zoom` | Drives a VisPy camera on a canvas this process has no equivalent of; the headset owns the viewpoint. |
 | `play`, `repack`, `cutoff` (`threshold`) | Qt-free 3D VR implementations (`src/Live_Sim_3D_VR.py`, `src/Protocol_V2_VR.py`): `play` runs live 3D SSN physics and streams `POSITIONS_F32` + `STATUS_JSON` to Protocol v2 clients (supporting `play`, `play stop`, `play until <rmsd>`, `play <steps>`, `play status`, and live pinned-node dragging); `repack` packs active 3D components into compact voxel geometry; `cutoff` (`threshold`) adjusts the interactive edge cutoff (`cutoff <value>`, `cutoff <pct>%`, `cutoff effective on|off`, `cutoff reset`, `cutoff status`) and updates the headset's GPU edge filter in real time. Deliberate (`OVERRIDE_REASON`). |
 | `print` | Upstream screen-grabs the canvas. A VR figure has to be rebuilt from the state arrays and projected onto a chosen plane, which is a different command. Disabled until that is designed. |
@@ -400,7 +417,7 @@ override needs a reason that survives being said out loud:
 | `help` | Upstream lists the desktop Viewer's commands and shows one by running that command's own `help`. This viewer's `help` describes its own commands (saying which ones VR replaces) and the terminal's `exit` and `quit`, without running any command. Deliberate (`OVERRIDE_REASON`). |
 | `meta` | The web spreadsheet UI. Upload, download and column deletion are the main program's `Metadata_Core` functions, called directly; desktop's `meta fetch` database-enrichment subcommand is absent in VR's `src/commands/meta.py`. One addition: `meta download <file> <expression>` takes a trailing selection expression, which `Metadata_Core.download_metadata` has always accepted and the desktop command does not expose. The expression runs to the end of the line, so it may contain spaces (`meta download long.csv {Length > 500} & #cluster_1#`). |
 
-Anything not on that list is served from `src/Core_Commands.py` (`undo`, `redo`, `reset`, `save`) or `src/commands/`, so it cannot drift. In particular, shared `reset` supports `reset alpha` (`opacities`), `reset selection`, and `reset cutoff` (`threshold`, in SSN mode) in VR, fails atomically on desktop-only `reset zoom` (`view`), and removes the legacy `<command> reset` shortcuts for unsupported commands (`label reset`, `zoom reset`).
+Anything not on that list is served from `src/Core_Commands.py` (`undo`, `redo`, `reset`, `save`, `hide`, `unhide` (`show`), `order` (`layer`)) or `src/commands/`, so it cannot drift. In particular, shared `reset` supports `reset style` (`styles`), `reset color` (`colors`), `reset alpha` (`opacities`), `reset size` (`sizes`), `reset shape` (`shapes`), `reset hide` (`hidden`), `reset order` (`layer`), `reset cluster` (`clusters`), `reset group` (`groups`), `reset selection`, `reset network`, and `reset cutoff` (`threshold`, in SSN mode) in VR, along with modular `<command> reset` shortcuts (`style reset`, `cutoff reset`/`threshold reset`, `order reset`/`layer reset`, `cluster reset`, `group reset`, `hide reset`, `select reset`); desktop-only `reset zoom` / `zoom reset` fail atomically, and unsupported `label reset` points to `reset cluster` / `cluster reset`.
 
 Where a command is overridden only because upstream's module reaches a toolkit,
 the fix is to move the toolkit-free part somewhere both front ends can import
@@ -498,9 +515,9 @@ full contract.
 
 Over Protocol v2, node positions and selection sync live in both directions
 (older v1 clients still cannot show position updates after the handshake or
-selection). Node shapes (`color` with a shape, `reset shapes`) are still not
+selection). Node shapes (`style` with a shape, `reset shapes`) are still not
 carried on the wire, and the reference client still draws every node opaque so
-alpha changes (`color` with `50%`, `cluster`'s translucent noise, `reset alpha`)
+alpha changes (`style` with `50%`, `cluster`'s translucent noise, `reset alpha`)
 are not shown visually.
 The terminal notes any unshown change after a command succeeds, for example
 `(Not shown in the headset: node shapes.)` or

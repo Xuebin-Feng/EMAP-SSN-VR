@@ -1135,6 +1135,13 @@ class VRConfigEmbeddedLayoutLogTests(unittest.TestCase):
                     self.assertEqual(len(viewer_calls), 1)
                     self.assertFalse(critical.called, critical.call_args)
 
+                self.assertEqual(window.layout_run_panel.status_label.full_text(), "Layout ready")
+                window.layout_run_panel.btn_tips.click()
+                self.assertFalse(window.bottom_info_stack.showing_log())
+                self.assertTrue(window.btn_view_layout_log.isVisible())
+                self.assertEqual(window.btn_view_layout_log.text(), "Layout ready")
+                self.assertEqual(window.btn_view_layout_log.icon_name, "square-terminal")
+
                 _cwd, _env, kw = viewer_calls[0]
                 snap = Path(kw["settings_path"])
                 self.assertTrue(snap.is_file())

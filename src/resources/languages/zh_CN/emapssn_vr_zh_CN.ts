@@ -363,7 +363,7 @@ Serves as the layout cache to avoid recalculating layouts when reopening network
     <message>
         <location line="+32"/>
         <source>Applies to unmodified and default-reset nodes before custom cluster or metadata coloring is applied.</source>
-        <translation type="unfinished"></translation>
+        <translation type="unfinished">在应用按簇或元数据的自定义着色之前，应用于未修改及重置为默认的节点。</translation>
     </message>
     <message>
         <location line="+1159"/>

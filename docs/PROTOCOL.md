@@ -319,7 +319,7 @@ Limitations that remain (or still apply when a **v1** client connects):
    it (the fourth float of each colour), but the node shader
    (`player/source/shaders/node_impostor.gdshader`) uses only the RGB, so
    every node is drawn opaque. A translucent node, such as noise after
-   `cluster` (alpha 0.4) or anything given an alpha by `color`, looks like an
+   `cluster` (alpha 0.4) or anything given an alpha by `style`, looks like an
    opaque one in the headset, and restoring opacity with `reset alpha` produces
    no visual change there either. Sizes are shown.
 
